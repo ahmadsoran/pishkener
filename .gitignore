@@ -1,0 +1,63 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+*.dex
+
+# Files for the ART/Dalvik VM
+*.class
+
+# Java / JVM crash logs
+hs_err_pid*
+replay_pid*
+
+# Gradle cache and build outputs
+.gradle/
+build/
+/*/build/
+
+# Kotlin compiler cache
+.kotlin/
+
+# Local configuration file (SDK location, API keys)
+local.properties
+secrets.properties
+
+# Keystores & Signing credentials
+*.jks
+*.keystore
+signing/
+
+# Proguard / R8 mapping and seed files
+proguard/
+
+# Android Studio & IntelliJ IDEA
+*.iml
+.idea/
+.idea/caches/
+.idea/libraries/
+.idea/modules.xml
+.idea/workspace.xml
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+*.iws
+out/
+captures/
+
+# Android NDK / CMake
+.cxx/
+.externalNativeBuild/
+
+# OS-generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+*.swp
+*~
+*.bak
+
