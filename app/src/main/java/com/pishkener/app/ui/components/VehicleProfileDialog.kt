@@ -671,7 +671,7 @@ fun CarSupportCheckDialog(
                                 color = CleanGreenDark
                             )
                             Text(
-                                text = "Added ${gen.supportedLivePidsCount} Live PIDs, ${gen.supportedResetsCount} ECU Resets, and ${gen.supportedActuatorsCount} Actuator Tests to SQLite.",
+                                text = "Added ${gen.supportedLivePidsCount} live PIDs, ${gen.supportedModuleDiagnosticsCount} module diagnostics (SRS/ABS/…), ${gen.supportedResetsCount} resets, ${gen.supportedActuatorsCount} actuators. All AI commands are tagged unverified with source — confirm before use.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -941,7 +941,7 @@ fun VehicleProfileDialog(
                     commandCounts[res.vehicle.id] = repository.getCommandCountsForVehicle(res.vehicle.id)
                 }
                 statusMessage =
-                    "AI added ${res.supportedLivePidsCount} PIDs, ${res.supportedResetsCount} resets, ${res.supportedActuatorsCount} actuators."
+                    "AI added ${res.supportedLivePidsCount} PIDs, ${res.supportedModuleDiagnosticsCount} module commands, ${res.supportedResetsCount} resets, ${res.supportedActuatorsCount} actuators."
                 isError = false
             }
         )
@@ -1332,7 +1332,7 @@ fun AiCarConfigFormDialog(
                         val keyToUse = apiKeyDraft.trim().ifBlank { savedApiKey.trim() }
                         if (keyToUse.isBlank()) {
                             showApiKeyField = true
-                            errorMessage = "Add ${activeProvider.displayName} API key to search OEM commands online."
+                            errorMessage = "Add ${activeProvider.displayName} API key for deep OEM / module diagnostic search."
                             return@OutlinedButton
                         }
                         if (apiKeyDraft.isNotBlank() && apiKeyDraft != savedApiKey) {
@@ -1363,7 +1363,7 @@ fun AiCarConfigFormDialog(
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Discover OEM commands (AI)")
+                    Text("Deep OEM & module search (AI)")
                 }
                 TextButton(onClick = onDismiss, enabled = !isGenerating, modifier = Modifier.align(Alignment.End)) {
                     Text("Cancel")
@@ -1471,7 +1471,7 @@ fun AiCarConfigFormDialog(
                 CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = "Researching ${yearStr} ${make} ${model}…",
+                    text = "Deep web search (1–3 min) for ${yearStr} ${make} ${model}…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold

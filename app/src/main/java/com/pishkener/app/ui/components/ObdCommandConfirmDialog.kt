@@ -42,6 +42,8 @@ fun ObdCommandConfirmDialog(
     vehicleName: String? = null,
     description: String? = null,
     safetyWarning: String? = null,
+    researchSource: String? = null,
+    isAiUnverified: Boolean = false,
     confirmLabel: String = "Send to ECU",
     enabled: Boolean = true,
     onConfirm: () -> Unit,
@@ -116,13 +118,49 @@ fun ObdCommandConfirmDialog(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        if (isAiUnverified) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ErrorRedDark.copy(alpha = 0.12f))
+                    .border(1.dp, ErrorRedDark.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .padding(12.dp)
+            ) {
+                Column {
+                    Text(
+                        text = "Unverified AI research",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = ErrorRedDark
+                    )
+                    researchSource?.takeIf { it.isNotBlank() }?.let { source ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Source: $source",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(10.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .background(WarningAmberDark.copy(alpha = 0.14f))
-                .border(1.dp, WarningAmberDark.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                .background(
+                    if (isAiUnverified) ErrorRedDark.copy(alpha = 0.1f)
+                    else WarningAmberDark.copy(alpha = 0.14f)
+                )
+                .border(
+                    1.dp,
+                    if (isAiUnverified) ErrorRedDark.copy(alpha = 0.45f)
+                    else WarningAmberDark.copy(alpha = 0.45f),
+                    RoundedCornerShape(8.dp)
+                )
                 .padding(12.dp)
         ) {
             Text(

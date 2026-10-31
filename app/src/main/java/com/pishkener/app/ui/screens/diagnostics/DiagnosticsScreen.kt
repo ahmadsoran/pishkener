@@ -75,6 +75,7 @@ import com.pishkener.app.core.database.entity.VehicleEntity
 import com.pishkener.app.core.model.DtcState
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.pid.DtcDatabase
+import com.pishkener.app.ui.components.AiCommandProvenanceBlock
 import com.pishkener.app.ui.components.ObdCommandConfirmDialog
 import com.pishkener.app.ui.components.isReadOnlyObdCommand
 import com.pishkener.app.core.model.ObdConnectionState
@@ -188,7 +189,14 @@ fun DiagnosticsScreen(repository: PishkenerRepository) {
             vehicleName = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" },
             description = cmd.description,
             safetyWarning = cmd.safetyWarning,
-            confirmLabel = if (cmd.category == CommandCategory.ECU_RESET || cmd.category == CommandCategory.DTC_CLEAR) "Run Reset" else "Run Test",
+            researchSource = cmd.researchSource,
+            isAiUnverified = cmd.isAiUnverified,
+            confirmLabel = when (cmd.category) {
+                CommandCategory.ECU_RESET, CommandCategory.DTC_CLEAR -> "Run Reset"
+                CommandCategory.DTC_READ -> "Query ECU"
+                CommandCategory.INITIALIZATION -> "Send AT setup"
+                else -> "Run Test"
+            },
             onConfirm = {
                 pendingVehicleCommand = null
                 runVehicleCommand(cmd)
@@ -524,6 +532,12 @@ fun VehicleControlsTabContent(
     onExecuteCommand: (VehicleCommandEntity) -> Unit
 ) {
 
+    val moduleInitCommands = remember(commands) {
+        commands.filter { it.category == CommandCategory.INITIALIZATION }
+    }
+    val moduleDtcCommands = remember(commands) {
+        commands.filter { it.category == CommandCategory.DTC_READ && !it.isGeneral }
+    }
     val resetCommands = remember(commands) {
         commands.filter { it.category == CommandCategory.ECU_RESET || (it.category == CommandCategory.DTC_CLEAR && !it.isGeneral) }
     }
@@ -614,6 +628,48 @@ fun VehicleControlsTabContent(
 
         Spacer(modifier = Modifier.height(16.dp))
 
+        if (moduleInitCommands.isNotEmpty() || moduleDtcCommands.isNotEmpty()) {
+            DiagnosticCard {
+                Text(
+                    text = "MANUFACTURER MODULE DIAGNOSTICS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "SRS/airbag, ABS, BCM, transmission, and other ECUs from AI deep search. Run AT header/setup rows before module DTC queries on the same module.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                moduleInitCommands.forEachIndexed { idx, cmd ->
+                    if (idx > 0) Spacer(modifier = Modifier.height(12.dp))
+                    OemCommandRow(
+                        cmd = cmd,
+                        actionsEnabled = actionsEnabled,
+                        isExecuting = isExecuting,
+                        actionLabel = "Send",
+                        onExecute = onExecuteCommand
+                    )
+                }
+                if (moduleInitCommands.isNotEmpty() && moduleDtcCommands.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+                moduleDtcCommands.forEachIndexed { idx, cmd ->
+                    if (idx > 0) Spacer(modifier = Modifier.height(12.dp))
+                    OemCommandRow(
+                        cmd = cmd,
+                        actionsEnabled = actionsEnabled,
+                        isExecuting = isExecuting,
+                        actionLabel = "Query",
+                        onExecute = onExecuteCommand
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
         // ECU Adaptive Memory & Trouble Code Resets Card
         DiagnosticCard {
             Text(
@@ -656,6 +712,7 @@ fun VehicleControlsTabContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(cmd.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Text(cmd.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            AiCommandProvenanceBlock(cmd)
                             cmd.safetyWarning?.let { warn ->
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text("⚠️ $warn", style = MaterialTheme.typography.labelSmall, color = WarningAmberDark)
@@ -735,6 +792,7 @@ fun VehicleControlsTabContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(test.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Text(test.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            AiCommandProvenanceBlock(test)
                             test.safetyWarning?.let { warn ->
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text("⚠️ $warn", style = MaterialTheme.typography.labelSmall, color = WarningAmberDark)
@@ -1091,6 +1149,46 @@ fun DtcCardItem(dtc: DTCRecordEntity) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OemCommandRow(
+    cmd: VehicleCommandEntity,
+    actionsEnabled: Boolean,
+    isExecuting: Boolean,
+    actionLabel: String,
+    onExecute: (VehicleCommandEntity) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(cmd.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            Text(cmd.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            AiCommandProvenanceBlock(cmd)
+            cmd.safetyWarning?.let { warn ->
+                Spacer(modifier = Modifier.height(2.dp))
+                Text("⚠️ $warn", style = MaterialTheme.typography.labelSmall, color = WarningAmberDark)
+            }
+            if (cmd.commandHex.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    "Command: ${cmd.commandHex}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        OutlinedButton(
+            onClick = { onExecute(cmd) },
+            enabled = actionsEnabled && !isExecuting && cmd.isSupported && cmd.commandHex.isNotBlank()
+        ) {
+            Text(actionLabel)
         }
     }
 }

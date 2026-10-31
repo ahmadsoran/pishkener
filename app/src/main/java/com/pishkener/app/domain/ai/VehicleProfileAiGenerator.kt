@@ -16,6 +16,7 @@ data class VehicleProfileGenerationResult(
     val supportedLivePidsCount: Int,
     val supportedResetsCount: Int,
     val supportedActuatorsCount: Int,
+    val supportedModuleDiagnosticsCount: Int,
     val disabledFeaturesCount: Int
 )
 
@@ -23,6 +24,12 @@ class VehicleProfileAiGenerator(
     private val geminiService: GeminiAiService,
     private val database: PishkenerDatabase
 ) {
+
+    companion object {
+        const val AI_UNVERIFIED_SAFETY_PREFIX =
+            "DANGER — Unverified AI research: this hex may be wrong for your ECU, market, or firmware. " +
+                "Confirm with factory data or a trusted scan tool before any write, clear, or actuator command."
+    }
 
     suspend fun generateAndSaveProfile(
         make: String,
@@ -35,7 +42,7 @@ class VehicleProfileAiGenerator(
     ): Result<VehicleProfileGenerationResult> = withContext(Dispatchers.IO) {
         try {
             val prompt = buildResearchPrompt(make, model, year, trim, engine, notes)
-            val aiResponse = geminiService.generateJsonContent(prompt).getOrThrow()
+            val aiResponse = geminiService.generateDeepResearchJsonContent(prompt).getOrThrow()
 
             val jsonString = extractJson(aiResponse)
             val json = JSONObject(jsonString)
@@ -105,6 +112,9 @@ class VehicleProfileAiGenerator(
             val liveCount = parsedCommands.count { it.category == CommandCategory.LIVE_PID && it.isSupported }
             val resetCount = parsedCommands.count { it.category == CommandCategory.ECU_RESET && it.isSupported }
             val actCount = parsedCommands.count { (it.category == CommandCategory.ACTUATOR_TEST || it.category == CommandCategory.CYLINDER_CUT) && it.isSupported }
+            val moduleDiagCount = parsedCommands.count {
+                (it.category == CommandCategory.DTC_READ || it.category == CommandCategory.INITIALIZATION) && it.isSupported
+            }
             val disabledCount = parsedCommands.count { !it.isSupported }
 
             Result.success(
@@ -114,6 +124,7 @@ class VehicleProfileAiGenerator(
                     supportedLivePidsCount = liveCount,
                     supportedResetsCount = resetCount,
                     supportedActuatorsCount = actCount,
+                    supportedModuleDiagnosticsCount = moduleDiagCount,
                     disabledFeaturesCount = disabledCount
                 )
             )
@@ -132,7 +143,11 @@ class VehicleProfileAiGenerator(
     ): String {
         return """
             You are an Elite Automotive Diagnostics & Protocol Reverse Engineering AI.
-            Perform an exhaustive technical deep-search to generate a complete OBD-II / CAN bus diagnostic command and register profile for this specific vehicle:
+            Use Google Search aggressively. Cross-check factory service manuals, OEM workshop procedures,
+            publicly leaked manufacturer diagnostic databases, enthusiast reverse-engineering writeups (e.g. Ross-Tech VCDS labels,
+            OBD scanner forum hex dumps, UDS service ID tables), and model-specific CAN gateway notes for THIS exact vehicle.
+
+            Vehicle:
             - Make: $make
             - Model: $model
             - Year: $year
@@ -142,21 +157,32 @@ class VehicleProfileAiGenerator(
 
             TECHNICAL REQUIREMENTS TO RESEARCH & MAP:
             1. Physical Network Protocol & Header:
-               - Identify whether this vehicle communicates via ISO 15765-4 CAN (11-bit 500k / 29-bit), ISO 14230-4 KWP2000, ISO 9141-2, or SAE J1850 (VPW/PWM).
-               - Identify ECU target physical/functional header (e.g. 7E0 for ECM, 686AF1, 18DAF110, etc.) and recommended ELM327 initialization string.
+               - ISO 15765-4 CAN (11-bit / 29-bit), KWP2000, ISO 9141-2, or J1850 as applicable.
+               - ECM functional header (often 7E0/7E8) plus per-module CAN IDs / ELM327 ATSH targets for non-powertrain ECUs.
 
-            2. OEM-only commands for this vehicle (DO NOT duplicate universal SAE Mode 01 PIDs like 010C/0105 — the app already ships those):
-               - Manufacturer enhanced LIVE_PID (Mode 21/22/UDS/custom hex only) when verified.
-               - DTC_CLEAR / DTC_READ with concrete ELM327 hex (e.g. "04", OEM clear).
-               - ECU_RESET routines with concrete hex.
-               - ACTUATOR_TEST and CYLINDER_CUT with concrete hex.
+            2. Deep multi-ECU manufacturer coverage (search each module family for this make/model/year):
+               - SRS / airbag (ACM, SDM, ABM) — DTC read/clear where documented on OBD/UDS/KWP with module header.
+               - ABS / ESP / stability — wheel speed, bleed routines, DTC read.
+               - BCM / body / comfort — windows, locks, lighting adaptation reads.
+               - TCM / transmission — fluid temp LIVE_PID, adaptation resets, DTC read.
+               - IPC / cluster, HVAC / climate, EPS / steering, TPMS, immobilizer / security gateway.
+               - Hybrid/EV HV battery management ONLY when this powertrain applies.
+
+            3. OEM executable commands (DO NOT duplicate universal SAE Mode 01 PIDs like 010C/0105 — app already has those):
+               - LIVE_PID: Mode 21/22/UDS/custom hex only when verified for this ECU.
+               - DTC_READ: module-specific UDS (e.g. 19 02 …), KWP, or OEM Mode 03 variants — include which ECU/module in name + description.
+               - DTC_CLEAR: module-specific clear hex when documented (never guess destructive clears).
+               - ECU_RESET, ACTUATOR_TEST, CYLINDER_CUT with concrete hex.
+               - INITIALIZATION: ELM327 AT commands to target a module before its hex (e.g. ATSH, ATCRA, ATSW) — one command per row, commandHex must start with "AT".
 
             COMMAND OUTPUT RULES (strict):
-               - Include ONLY commands you can send on ELM327 with a non-empty commandHex string.
-               - Every command MUST include: "name" (short UI label), "description" (plain English, 1–3 sentences), "commandHex".
-               - Set "isSupported": true for every command you return.
-               - Do NOT return manual-only procedures, dealer-tool-only steps, or placeholders without hex — omit them entirely.
-               - Do NOT return entries with empty commandHex or isSupported false.
+               - Include ONLY commands sendable on ELM327 with non-empty commandHex.
+               - Every command MUST have "name" (short UI label), "description" (1–3 sentences: module, protocol, risk), "commandHex".
+               - Every command MUST include "researchSource": short citation of where the hex was found (manual title, forum thread, Ross-Tech label, leak database name, etc.).
+               - Use "safetyWarning" for module-specific risks (SRS/airbag, immobilizer, steering, HV, irreversible resets) in addition to researchSource.
+               - Set "isSupported": true for every returned command.
+               - Omit dealer-only tools, seed/key security access you cannot complete on ELM327, and placeholders without hex.
+               - Prefer verifiable leaked/service-manual hex over guesses; if uncertain, omit rather than invent.
 
             RETURN ONLY A STRICT VALID JSON OBJECT with this schema (no markdown formatting, no code block backticks):
             {
@@ -181,17 +207,23 @@ class VehicleProfileAiGenerator(
               },
               "commands": [
                 {
-                  "category": "LIVE_PID",
-                  "commandKey": "RPM",
-                  "name": "Transmission Fluid Temp",
-                  "description": "OEM enhanced PID for ATF temperature via manufacturer Mode 21/22.",
-                  "commandHex": "010C",
-                  "mode": "01",
-                  "pid": "0C",
-                  "equation": "((A*256)+B)/4",
-                  "unit": "RPM",
-                  "minValue": 0.0,
-                  "maxValue": 8000.0,
+                  "category": "INITIALIZATION",
+                  "commandKey": "srs_header",
+                  "name": "Target SRS / airbag module",
+                  "description": "ELM327 header filter for SRS ECU on this platform; run before SRS DTC read commands.",
+                  "commandHex": "ATSH715",
+                  "researchSource": "Example: VAG CAN gateway chart / Ross-Tech SRS addressing note",
+                  "safetyWarning": "Airbag/SRS work can deploy restraint systems if wiring or commands are wrong. Ignition ON, engine OFF unless documented otherwise.",
+                  "isSupported": true
+                },
+                {
+                  "category": "DTC_READ",
+                  "commandKey": "srs_dtc_read",
+                  "name": "SRS stored DTCs (UDS)",
+                  "description": "Read SRS/airbag stored fault codes on this module after ATSH targeting.",
+                  "commandHex": "19020C",
+                  "researchSource": "Example: UDS 0x19 service table from OEM workshop leak",
+                  "safetyWarning": "Read-only; still requires correct module header.",
                   "isSupported": true
                 }
               ]
@@ -221,6 +253,20 @@ class VehicleProfileAiGenerator(
 
         if (label.isBlank()) return null
 
+        val researchSource = cObj.optNullableString("researchSource")
+            ?: cObj.optNullableString("source")
+            ?: cObj.optNullableString("citation")
+            ?: "AI web research (source not cited — treat as unverified)"
+
+        val moduleSafety = cObj.optNullableString("safetyWarning")
+        val mergedSafety = buildString {
+            append(AI_UNVERIFIED_SAFETY_PREFIX)
+            if (!moduleSafety.isNullOrBlank()) {
+                append(' ')
+                append(moduleSafety)
+            }
+        }
+
         val draft = VehicleCommandEntity(
             vehicleId = vehicleId,
             isGeneral = false,
@@ -237,9 +283,11 @@ class VehicleProfileAiGenerator(
             maxValue = cObj.optNullableFloat("maxValue"),
             warningThreshold = cObj.optNullableFloat("warningThreshold"),
             dangerThreshold = cObj.optNullableFloat("dangerThreshold"),
-            safetyWarning = cObj.optNullableString("safetyWarning"),
+            safetyWarning = mergedSafety,
             timeoutMs = cObj.optLong("timeoutMs", 2000L),
-            isSupported = true
+            isSupported = true,
+            researchSource = researchSource,
+            isAiUnverified = true
         )
 
         return if (shouldPersistAiOemCommand(draft)) draft else null
@@ -266,6 +314,7 @@ class VehicleProfileAiGenerator(
             CommandCategory.CYLINDER_CUT,
             CommandCategory.DTC_CLEAR,
             CommandCategory.DTC_READ -> true
+            CommandCategory.INITIALIZATION -> cmd.commandHex.startsWith("AT", ignoreCase = true)
             CommandCategory.LIVE_PID -> {
                 // Skip standard Mode 01 — covered by Torque universal catalog
                 !cmd.commandHex.matches(Regex("01[0-9A-F]{2}"))

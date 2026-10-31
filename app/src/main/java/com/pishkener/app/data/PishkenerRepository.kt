@@ -14,6 +14,7 @@ import com.pishkener.app.core.database.entity.DriveTestStepEntity
 import com.pishkener.app.core.database.entity.FreezeFrameEntity
 import com.pishkener.app.core.database.entity.ScanSessionEntity
 import com.pishkener.app.core.database.entity.TelemetryPointEntity
+import com.pishkener.app.core.database.entity.EcuTuningProfileEntity
 import com.pishkener.app.core.database.entity.VehicleCommandEntity
 import com.pishkener.app.core.database.entity.VehicleEntity
 import com.pishkener.app.core.hardware.BleUartTransport
@@ -34,7 +35,10 @@ import com.pishkener.app.core.model.ObdConnectionState
 import com.pishkener.app.core.model.PidDefinition
 import com.pishkener.app.core.model.SessionType
 import com.pishkener.app.core.model.Severity
+import com.pishkener.app.core.model.TuningCommandStep
+import com.pishkener.app.core.model.TuningSuitability
 import com.pishkener.app.core.model.TransportType
+import com.pishkener.app.core.model.VehicleTuningSearchResult
 import com.pishkener.app.core.preferences.AppPreferences
 import com.pishkener.app.domain.ai.AiModelCatalog
 import com.pishkener.app.domain.ai.AiModelOption
@@ -46,6 +50,7 @@ import com.pishkener.app.domain.ai.GeminiModel
 import com.pishkener.app.domain.ai.MechanicChatAssistant
 import com.pishkener.app.domain.ai.VehicleProfileAiGenerator
 import com.pishkener.app.domain.ai.VehicleProfileGenerationResult
+import com.pishkener.app.domain.ai.VehicleTuningAiGenerator
 import com.pishkener.app.domain.drivetest.DriveTestSnapshot
 import com.pishkener.app.domain.drivetest.DriveTestState
 import com.pishkener.app.domain.drivetest.DriveTestStateMachine
@@ -61,6 +66,7 @@ import kotlinx.coroutines.CompletableDeferred
 import com.pishkener.app.domain.pid.DtcDatabase
 import com.pishkener.app.domain.pid.PidEquationParser
 import com.pishkener.app.domain.pid.StandardPids
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +75,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -143,7 +151,11 @@ class PishkenerRepository(private val context: Context) {
 
     // Vehicle Profile AI Generator & Database Access
     val vehicleProfileGenerator: VehicleProfileAiGenerator = VehicleProfileAiGenerator(geminiService, db)
+    private val tuningAiGenerator = VehicleTuningAiGenerator(geminiService, db)
     val allVehicles: Flow<List<VehicleEntity>> = db.vehicleDao().getAllVehicles()
+
+    private val _tuningSuitability = MutableStateFlow<TuningSuitability?>(null)
+    val tuningSuitability: StateFlow<TuningSuitability?> = _tuningSuitability.asStateFlow()
 
     // Drive Test state machine - every change is mirrored into SQLite so the test survives restarts
     private val persistDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -861,6 +873,61 @@ class PishkenerRepository(private val context: Context) {
         Pair(generalCount, specificCount)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun getTuningProfilesForActiveVehicle(): Flow<List<EcuTuningProfileEntity>> =
+        _activeVehicle.flatMapLatest { vehicle ->
+            val vId = vehicle?.id ?: 0L
+            if (vId == 0L) flowOf(emptyList()) else db.tuningProfileDao().getProfilesForVehicle(vId)
+        }
+
+    suspend fun searchTuningProfilesWithAi(userGoals: String = ""): Result<VehicleTuningSearchResult> =
+        withContext(Dispatchers.IO) {
+            val vehicle = _activeVehicle.value ?: db.vehicleDao().getDefaultVehicle()
+                ?: return@withContext Result.failure(IllegalStateException("Select a vehicle in Garage first."))
+            val res = tuningAiGenerator.searchTuningProfiles(vehicle, userGoals)
+            if (res.isSuccess) {
+                _tuningSuitability.value = res.getOrThrow().suitability
+            }
+            res
+        }
+
+    suspend fun executeTuningProfile(profile: EcuTuningProfileEntity): Result<String> = withContext(Dispatchers.IO) {
+        blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        if (profile.commandStepsJson.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Profile has no command steps."))
+        }
+        val steps = runCatching {
+            driveJson.decodeFromString<List<TuningCommandStep>>(profile.commandStepsJson)
+        }.getOrElse {
+            return@withContext Result.failure(IllegalStateException("Invalid tuning step data."))
+        }
+        if (steps.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Profile has no executable steps."))
+        }
+        ensureActiveSession(SessionType.QUICK_SCAN)
+        val log = StringBuilder()
+        for (step in steps) {
+            if (!step.commandHex.startsWith("AT", ignoreCase = true)) {
+                maybeApplyDefaultEcmHeader(
+                    VehicleCommandEntity(
+                        vehicleId = profile.vehicleId,
+                        isGeneral = false,
+                        category = CommandCategory.ACTUATOR_TEST,
+                        commandKey = "tuning_step",
+                        name = step.label,
+                        description = profile.description,
+                        commandHex = step.commandHex
+                    )
+                )
+            }
+            val resp = elmEngine.sendCommandRaw(step.commandHex, 3000).getOrNull() ?: "NO RESPONSE"
+            log.appendLine("${step.label}: ${step.commandHex} → $resp")
+            delay(step.delayMs.coerceIn(100L, 5000L))
+        }
+        refreshAvailableCarLogs()
+        Result.success(log.toString().trim())
+    }
+
     suspend fun generateCarProfileWithAi(
         make: String,
         model: String,
@@ -1044,16 +1111,23 @@ class PishkenerRepository(private val context: Context) {
         }
     }
 
+    private suspend fun maybeApplyDefaultEcmHeader(command: VehicleCommandEntity) {
+        if (command.category == CommandCategory.INITIALIZATION) return
+        if (command.category == CommandCategory.DTC_READ && !command.isGeneral) return
+        if (command.commandHex.startsWith("AT", ignoreCase = true)) return
+        val header = _activeVehicle.value?.targetHeader
+        if (!header.isNullOrBlank() && header != "AUTO") {
+            elmEngine.sendCommandRaw("ATSH $header", 1000)
+        }
+    }
+
     suspend fun executeVehicleResetCommand(command: VehicleCommandEntity): Result<String> = withContext(Dispatchers.IO) {
         blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
         if (!command.isSupported || command.commandHex.isBlank()) {
             return@withContext Result.failure(IllegalStateException(command.description.ifBlank { "Command not supported on this vehicle." }))
         }
         ensureActiveSession(SessionType.QUICK_SCAN)
-        val header = _activeVehicle.value?.targetHeader
-        if (!header.isNullOrBlank() && header != "AUTO") {
-            elmEngine.sendCommandRaw("ATSH $header", 1000)
-        }
+        maybeApplyDefaultEcmHeader(command)
         val resp = elmEngine.sendCommandRaw(command.commandHex, command.timeoutMs).getOrNull() ?: ""
         refreshAvailableCarLogs()
         Result.success("${command.name} sent (${command.commandHex}). ECU response: $resp")
@@ -1065,10 +1139,7 @@ class PishkenerRepository(private val context: Context) {
             return@withContext Result.failure(IllegalStateException(command.description.ifBlank { "Actuator not supported on this vehicle." }))
         }
         ensureActiveSession(SessionType.QUICK_SCAN)
-        val header = _activeVehicle.value?.targetHeader
-        if (!header.isNullOrBlank() && header != "AUTO") {
-            elmEngine.sendCommandRaw("ATSH $header", 1000)
-        }
+        maybeApplyDefaultEcmHeader(command)
         val resp = elmEngine.sendCommandRaw(command.commandHex, command.timeoutMs).getOrNull() ?: ""
         refreshAvailableCarLogs()
         Result.success("${command.name} sent (${command.commandHex}). ECU response: $resp")

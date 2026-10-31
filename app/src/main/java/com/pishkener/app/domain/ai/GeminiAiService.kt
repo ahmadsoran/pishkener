@@ -123,6 +123,14 @@ class GeminiAiService(
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    /** Google Search grounding + large JSON can exceed 30s; OEM/tuning research uses this client. */
+    private val deepResearchClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(200, TimeUnit.SECONDS)
+        .build()
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -289,8 +297,9 @@ class GeminiAiService(
 
         val isPreviewOrFrontier = primary.contains("3.8") || primary.contains("3.7") || primary.contains("argon")
         if (preferSearch) {
-            attempts.add(CascadeAttempt(primary, enableSearch = true, useFastTimeout = isPreviewOrFrontier))
+            // Search grounding must never use the 7s fast probe timeout.
             attempts.add(CascadeAttempt("gemini-2.5-flash", enableSearch = true, useFastTimeout = false))
+            attempts.add(CascadeAttempt(primary, enableSearch = true, useFastTimeout = false))
         } else {
             attempts.add(CascadeAttempt(primary, enableSearch = false, useFastTimeout = isPreviewOrFrontier))
         }
@@ -302,6 +311,15 @@ class GeminiAiService(
         return attempts.distinctBy { "${it.modelId}_${it.enableSearch}" }
     }
 
+    private fun buildDeepResearchCascadeAttempts(): List<CascadeAttempt> {
+        val primary = getProviderModel(AiProvider.GEMINI)
+        return listOf(
+            CascadeAttempt("gemini-2.5-flash", enableSearch = true, useFastTimeout = false),
+            CascadeAttempt("gemini-3.6-flash", enableSearch = true, useFastTimeout = false),
+            CascadeAttempt(primary, enableSearch = true, useFastTimeout = false)
+        ).distinctBy { "${it.modelId}_${it.enableSearch}" }
+    }
+
     suspend fun generateJsonContent(promptText: String): Result<String> = withContext(Dispatchers.IO) {
         val activeKey = getProviderApiKey(currentProvider)
         if (activeKey.isBlank()) {
@@ -311,6 +329,26 @@ class GeminiAiService(
         }
         when (currentProvider) {
             AiProvider.GEMINI -> generateGeminiContent(activeKey, promptText, preferSearch = true, jsonMode = true)
+            else -> generateRawContent(promptText)
+        }
+    }
+
+    /** JSON profile generation with Google Search grounding (OEM / leaked service data). */
+    suspend fun generateDeepResearchJsonContent(promptText: String): Result<String> = withContext(Dispatchers.IO) {
+        val activeKey = getProviderApiKey(currentProvider)
+        if (activeKey.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("${currentProvider.displayName} API key is required. Please configure your key in Settings or Mechanic Assistant.")
+            )
+        }
+        when (currentProvider) {
+            AiProvider.GEMINI -> generateGeminiContent(
+                activeKey,
+                promptText,
+                preferSearch = true,
+                jsonMode = true,
+                allowSearchWithJson = true
+            )
             else -> generateRawContent(promptText)
         }
     }
@@ -346,10 +384,15 @@ class GeminiAiService(
         key: String,
         promptText: String,
         preferSearch: Boolean,
-        jsonMode: Boolean
+        jsonMode: Boolean,
+        allowSearchWithJson: Boolean = false
     ): Result<String> {
         var lastError = "Unknown Gemini API error"
-        val attempts = buildGeminiCascadeAttempts(preferSearch = preferSearch)
+        val attempts = if (allowSearchWithJson) {
+            buildDeepResearchCascadeAttempts()
+        } else {
+            buildGeminiCascadeAttempts(preferSearch = preferSearch)
+        }
 
         for (attempt in attempts) {
             try {
@@ -363,14 +406,15 @@ class GeminiAiService(
                             })
                         })
                     })
-                    if (attempt.enableSearch && !jsonMode) {
+                    if (attempt.enableSearch && (!jsonMode || allowSearchWithJson)) {
                         put("tools", JSONArray().apply {
                             put(JSONObject().put("googleSearch", JSONObject()))
                         })
                     }
+                    val useStrictJsonMime = jsonMode && !(allowSearchWithJson && attempt.enableSearch)
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.2)
-                        if (jsonMode) {
+                        if (useStrictJsonMime) {
                             put("responseMimeType", "application/json")
                         }
                     })
@@ -381,7 +425,11 @@ class GeminiAiService(
                     .post(requestBodyJson.toString().toRequestBody("application/json".toMediaType()))
                     .build()
 
-                val client = if (attempt.useFastTimeout) fastProbeClient else standardClient
+                val client = when {
+                    attempt.useFastTimeout -> fastProbeClient
+                    allowSearchWithJson || attempt.enableSearch -> deepResearchClient
+                    else -> standardClient
+                }
                 val response = client.newCall(request).execute()
                 val bodyStr = response.body?.string() ?: ""
 
@@ -409,8 +457,15 @@ class GeminiAiService(
                     workingModelCache = attempt.modelId
                     return Result.success(textContent)
                 }
+            } catch (e: java.net.SocketTimeoutException) {
+                lastError = "${attempt.modelId}: timed out (deep search can take up to 3 min — retrying…)"
             } catch (e: Exception) {
-                lastError = "${attempt.modelId}: ${e.message ?: e.javaClass.simpleName}"
+                val msg = e.message ?: e.javaClass.simpleName
+                lastError = if (msg.contains("timeout", ignoreCase = true)) {
+                    "${attempt.modelId}: $msg — try again; OEM search uses Google Search and needs a longer wait."
+                } else {
+                    "${attempt.modelId}: $msg"
+                }
             }
         }
         return Result.failure(IllegalStateException("Gemini API request failed: $lastError"))

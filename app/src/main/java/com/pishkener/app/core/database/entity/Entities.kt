@@ -80,7 +80,35 @@ data class VehicleCommandEntity(
     val dangerThreshold: Float? = null,
     val safetyWarning: String? = null,        // e.g. "Engine must be OFF with ignition ON"
     val timeoutMs: Long = 2000,
-    val isSupported: Boolean = true           // if false, feature is disabled for this car profile
+    val isSupported: Boolean = true,          // if false, feature is disabled for this car profile
+    val researchSource: String? = null,       // citation when command came from AI / leaked docs search
+    val isAiUnverified: Boolean = false       // true = AI-sourced hex; treat as dangerous until validated
+)
+
+@Entity(
+    tableName = "ecu_tuning_profiles",
+    foreignKeys = [
+        ForeignKey(
+            entity = VehicleEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["vehicleId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["vehicleId"])]
+)
+data class EcuTuningProfileEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val vehicleId: Long,
+    val name: String,
+    val profileType: String,
+    val description: String,
+    val commandStepsJson: String,
+    val researchSource: String? = null,
+    val isAiUnverified: Boolean = true,
+    val safetyWarning: String? = null,
+    val expectedEffect: String? = null,
+    val createdEpochMs: Long = System.currentTimeMillis()
 )
 
 @Entity(

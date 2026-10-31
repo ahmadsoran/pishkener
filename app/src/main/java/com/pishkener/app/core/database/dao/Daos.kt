@@ -14,6 +14,7 @@ import com.pishkener.app.core.database.entity.DriveTestStepEntity
 import com.pishkener.app.core.database.entity.FreezeFrameEntity
 import com.pishkener.app.core.database.entity.ScanSessionEntity
 import com.pishkener.app.core.database.entity.TelemetryPointEntity
+import com.pishkener.app.core.database.entity.EcuTuningProfileEntity
 import com.pishkener.app.core.database.entity.VehicleEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -261,6 +262,21 @@ interface AiChatDao {
 
     @Query("DELETE FROM ai_chat_messages")
     suspend fun clearAllMessages()
+}
+
+@Dao
+interface TuningProfileDao {
+    @Query("SELECT * FROM ecu_tuning_profiles WHERE vehicleId = :vehicleId ORDER BY id ASC")
+    fun getProfilesForVehicle(vehicleId: Long): Flow<List<EcuTuningProfileEntity>>
+
+    @Query("SELECT * FROM ecu_tuning_profiles WHERE vehicleId = :vehicleId ORDER BY id ASC")
+    suspend fun getProfilesForVehicleSync(vehicleId: Long): List<EcuTuningProfileEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertProfiles(profiles: List<EcuTuningProfileEntity>)
+
+    @Query("DELETE FROM ecu_tuning_profiles WHERE vehicleId = :vehicleId")
+    suspend fun deleteProfilesForVehicle(vehicleId: Long)
 }
 
 @Dao
