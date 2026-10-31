@@ -29,7 +29,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pishkener.app.data.PishkenerRepository
-import com.pishkener.app.domain.mitsubishi.MitsubishiGalantEngine
 import com.pishkener.app.domain.pid.StandardPids
 import com.pishkener.app.ui.theme.AutomotiveBlueDark
 import com.pishkener.app.ui.theme.CleanGreenDark
@@ -44,7 +43,7 @@ fun HudScreen(
     val speed = sensors[StandardPids.SPEED.pid]?.value?.toInt() ?: 0
     val rpm = sensors[StandardPids.RPM.pid]?.value?.toInt() ?: 0
     val coolant = sensors[StandardPids.COOLANT_TEMP.pid]?.value?.toInt() ?: 0
-    val knock = sensors[MitsubishiGalantEngine.MUT_KNOCK_SUM.pid]?.value?.toInt() ?: 0
+    val load = sensors[StandardPids.ENGINE_LOAD.pid]?.value?.toInt() ?: 0
 
     Box(
         modifier = Modifier
@@ -91,7 +90,7 @@ fun HudScreen(
             ) {
                 HudMetric("RPM", "$rpm", Color.White)
                 HudMetric("COOLANT", "$coolant°C", if (coolant > 105) WarningAmberDark else CleanGreenDark)
-                HudMetric("KNOCK", "$knock", if (knock > 2) WarningAmberDark else Color.White)
+                HudMetric("LOAD", "$load%", if (load > 85) WarningAmberDark else Color.White)
             }
         }
     }

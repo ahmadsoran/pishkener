@@ -6,11 +6,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
@@ -79,14 +84,17 @@ import com.pishkener.app.ui.components.AiModelPickerDialog
 import com.pishkener.app.ui.components.CarLogsModalDialog
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.MarkdownText
+import com.pishkener.app.ui.components.ObdCommandConfirmDialog
+import com.pishkener.app.ui.components.PishkenerDialog
 import com.pishkener.app.ui.components.VehicleProfileDialog
+import com.pishkener.app.ui.components.isReadOnlyObdCommand
 import com.pishkener.app.ui.theme.AutomotiveBlueDark
 import com.pishkener.app.ui.theme.CleanGreenDark
 import com.pishkener.app.ui.theme.ErrorRedDark
 import com.pishkener.app.ui.theme.WarningAmberDark
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AssistantScreen(repository: PishkenerRepository) {
     val scope = rememberCoroutineScope()
@@ -107,6 +115,7 @@ fun AssistantScreen(repository: PishkenerRepository) {
     val chatMessages by repository.chatAssistant.messages.collectAsState()
     val availableLogs by repository.availableCarLogs.collectAsState()
     val attachedLogs by repository.chatAssistant.attachedLogs.collectAsState()
+    val pendingAiObd by repository.pendingAiObdCommand.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
@@ -126,8 +135,10 @@ fun AssistantScreen(repository: PishkenerRepository) {
         repository.refreshAvailableCarLogs()
     }
 
-    // Auto-scroll to latest message or thinking indicator
-    LaunchedEffect(chatMessages.size, isSending) {
+    val isImeOpen = WindowInsets.isImeVisible
+
+    // Auto-scroll to latest message or thinking indicator (also triggers when keyboard opens)
+    LaunchedEffect(chatMessages.size, isSending, isImeOpen) {
         val totalItems = chatMessages.size + (if (isSending) 1 else 0)
         if (totalItems > 0) {
             listState.animateScrollToItem(totalItems - 1)
@@ -154,6 +165,7 @@ fun AssistantScreen(repository: PishkenerRepository) {
             activeVehicleFullDetails = activeVehicle?.let {
                 "${it.year} ${it.make} ${it.model} ${it.trim} • ${it.engineCode} • ${it.engineDisplacementLiters}L ${it.fuelType} (${it.preferredProtocol ?: "OBD-II"})"
             } ?: "",
+            canSnapshotCurrentState = connectionState is ObdConnectionState.Connected,
             onSnapshotCurrentState = { repository.saveCurrentDiagnosticSnapshotLog() },
             onDeleteLog = { sessionId ->
                 scope.launch {
@@ -169,7 +181,7 @@ fun AssistantScreen(repository: PishkenerRepository) {
                 if (!isSending) {
                     isSending = true
                     scope.launch {
-                        repository.chatAssistant.sendMessage(
+                        repository.sendAssistantMessage(
                             "Analyze the attached car test log(s) [$logSummaryText] from my knowledge context and provide a detailed diagnostic evaluation, root causes, and actionable recommendations."
                         )
                         isSending = false
@@ -204,129 +216,128 @@ fun AssistantScreen(repository: PishkenerRepository) {
             statusErrorBanner = null
             isSending = true
             scope.launch {
-                repository.chatAssistant.sendMessage(query)
+                repository.sendAssistantMessage(query)
                 isSending = false
             }
         }
     }
 
+    pendingAiObd?.let { pending ->
+        ObdCommandConfirmDialog(
+            commandName = pending.purpose,
+            commandHex = pending.command,
+            description = "AI step ${pending.attemptIndex} of ${pending.maxAttempts}",
+            safetyWarning = if (isReadOnlyObdCommand(pending.command)) null
+            else "This command can change ECU state. Ignition ON, engine OFF unless you know otherwise.",
+            onConfirm = { repository.approvePendingAiObdCommand() },
+            onDismiss = { repository.rejectPendingAiObdCommand() }
+        )
+    }
+
     if (showApiKeyDialog) {
-        Dialog(onDismissRequest = { showApiKeyDialog = false }) {
-            androidx.compose.material3.Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp)
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Select AI Provider & API Key", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        PishkenerDialog(
+            title = "Select AI Provider & API Key",
+            subtitle = "Configure ${dialogProvider.displayName} credentials",
+            icon = Icons.Default.Key,
+            onDismissRequest = { showApiKeyDialog = false },
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = { showApiKeyDialog = false }) {
+                        Text("Cancel")
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Provider switcher chips inside dialog
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AiProvider.values().forEach { prov ->
-                            val isSelected = dialogProvider == prov
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    dialogProvider = prov
-                                    repository.saveAiProvider(prov)
-                                    dialogKeyText = repository.preferences.getApiKeyForProvider(prov)
-                                    dialogTestFeedback = null
-                                },
-                                label = {
-                                    Text(
-                                        text = prov.shortName,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1
-                                    )
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            repository.saveAiProvider(dialogProvider)
+                            repository.saveApiKeyForProvider(dialogProvider, dialogKeyText)
+                            scope.launch {
+                                isTestingKey = true
+                                val res = repository.validateAiProviderKey(
+                                    provider = dialogProvider,
+                                    key = dialogKeyText
                                 )
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Enter your ${dialogProvider.displayName} API key (${dialogProvider.docsHint}):",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = dialogKeyText,
-                        onValueChange = {
-                            dialogKeyText = it
-                            dialogTestFeedback = null
-                        },
-                        label = { Text("${dialogProvider.shortName} API Key") },
-                        placeholder = { Text(dialogProvider.keyPlaceholder) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
-                        singleLine = true
-                    )
-
-                    if (dialogTestFeedback != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = dialogTestFeedback!!,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (dialogTestFeedback!!.contains("verified", ignoreCase = true)) CleanGreenDark else MaterialTheme.colorScheme.error
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        TextButton(onClick = { showApiKeyDialog = false }) {
-                            Text("Cancel")
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                repository.saveAiProvider(dialogProvider)
-                                repository.saveApiKeyForProvider(dialogProvider, dialogKeyText)
-                                scope.launch {
-                                    isTestingKey = true
-                                    val res = repository.validateAiProviderKey(
-                                        provider = dialogProvider,
-                                        key = dialogKeyText
-                                    )
-                                    isTestingKey = false
-                                    if (res.isSuccess) {
-                                        dialogTestFeedback = "Key verified! Connected to ${dialogProvider.displayName}."
-                                        kotlinx.coroutines.delay(600)
-                                        showApiKeyDialog = false
-                                    } else {
-                                        dialogTestFeedback = res.exceptionOrNull()?.message ?: "Validation error"
-                                    }
+                                isTestingKey = false
+                                if (res.isSuccess) {
+                                    dialogTestFeedback = "Key verified! Connected to ${dialogProvider.displayName}."
+                                    kotlinx.coroutines.delay(600)
+                                    showApiKeyDialog = false
+                                } else {
+                                    dialogTestFeedback = res.exceptionOrNull()?.message ?: "Validation error"
                                 }
                             }
-                        ) {
-                            if (isTestingKey) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-                            } else {
-                                Text("Save & Verify")
-                            }
+                        },
+                        enabled = !isTestingKey && dialogKeyText.isNotBlank()
+                    ) {
+                        if (isTestingKey) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                        } else {
+                            Text("Save & Verify")
                         }
                     }
                 }
+            }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AiProvider.values().forEach { prov ->
+                    val isSelected = dialogProvider == prov
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            dialogProvider = prov
+                            repository.saveAiProvider(prov)
+                            dialogKeyText = repository.preferences.getApiKeyForProvider(prov)
+                            dialogTestFeedback = null
+                        },
+                        label = {
+                            Text(
+                                text = prov.shortName,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Enter your ${dialogProvider.displayName} API key (${dialogProvider.docsHint}):",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = dialogKeyText,
+                onValueChange = {
+                    dialogKeyText = it
+                    dialogTestFeedback = null
+                },
+                label = { Text("${dialogProvider.shortName} API Key") },
+                placeholder = { Text(dialogProvider.keyPlaceholder) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                singleLine = true
+            )
+
+            if (dialogTestFeedback != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = dialogTestFeedback!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (dialogTestFeedback!!.contains("verified", ignoreCase = true)) CleanGreenDark else MaterialTheme.colorScheme.error
+                )
             }
         }
     }
@@ -335,6 +346,7 @@ fun AssistantScreen(repository: PishkenerRepository) {
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .imePadding()
     ) {
         // Top Bar with One-Click Vehicle Health Action
         Row(
@@ -359,7 +371,11 @@ fun AssistantScreen(repository: PishkenerRepository) {
 
             if (chatMessages.isNotEmpty()) {
                 IconButton(
-                    onClick = { repository.chatAssistant.clearHistory() }
+                    onClick = {
+                        scope.launch {
+                            repository.clearAiChatHistory()
+                        }
+                    }
                 ) {
                     Icon(
                         Icons.Default.DeleteSweep,
@@ -369,6 +385,9 @@ fun AssistantScreen(repository: PishkenerRepository) {
                 }
             }
 
+            val canAnalyzeHealth = !isAnalyzingHealth &&
+                savedApiKey.isNotBlank() &&
+                (connectionState is ObdConnectionState.Connected || attachedLogs.isNotEmpty())
             Button(
                 onClick = {
                     scope.launch {
@@ -384,7 +403,7 @@ fun AssistantScreen(repository: PishkenerRepository) {
                         }
                     }
                 },
-                enabled = !isAnalyzingHealth,
+                enabled = canAnalyzeHealth,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
             ) {
                 if (isAnalyzingHealth) {
@@ -822,7 +841,7 @@ fun AssistantScreen(repository: PishkenerRepository) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 } else {
                     Icon(
-                        Icons.Default.Send,
+                        Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Send",
                         tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )

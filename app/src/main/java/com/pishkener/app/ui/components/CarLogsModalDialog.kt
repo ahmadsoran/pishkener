@@ -1,5 +1,7 @@
 package com.pishkener.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,21 +10,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.History
@@ -39,10 +37,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,12 +49,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.pishkener.app.core.model.CarLogSummary
 import com.pishkener.app.core.model.SessionType
 import com.pishkener.app.ui.theme.CleanGreenDark
@@ -71,17 +69,18 @@ fun CarLogsModalDialog(
     activeVehicleId: Long?,
     activeVehicleName: String,
     activeVehicleFullDetails: String = "",
+    canSnapshotCurrentState: Boolean = true,
     onSnapshotCurrentState: suspend () -> CarLogSummary?,
     onDeleteLog: (Long) -> Unit,
     onApplySelection: (List<CarLogSummary>) -> Unit,
     onApplyAndAnalyzeNow: (List<CarLogSummary>) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
     var filterActiveCarOnly by remember { mutableStateOf(false) }
     var selectedIds by remember(attachedLogs, availableLogs) {
         val initial = attachedLogs.map { it.sessionId }.toSet()
-        // If none attached yet and logs exist, pre-select the most recent log for convenience
         if (initial.isEmpty() && availableLogs.isNotEmpty()) {
             mutableStateOf(setOf(availableLogs.first().sessionId))
         } else {
@@ -97,299 +96,253 @@ fun CarLogsModalDialog(
         }
     }
 
-    Dialog(
+    val chosenLogs = availableLogs.filter { selectedIds.contains(it.sessionId) }
+    val primaryFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { primaryFocusRequester.requestFocus() }
+    }
+
+    PishkenerDialog(
+        title = "Select Car Test Logs for AI Knowledge",
+        subtitle = "Insert recent test & scan logs with car details into the AI system prompt",
+        icon = Icons.Default.History,
+        maxHeightFraction = 0.88f,
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.86f),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(18.dp)
+        modifier = modifier,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Modal Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Default.History,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", maxLines = 1)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            onApplySelection(chosenLogs)
+                            onDismiss()
+                        }
+                    ) {
+                        Text(
+                            text = if (chosenLogs.isEmpty()) "Detach Logs" else "Insert (${chosenLogs.size})",
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            onApplyAndAnalyzeNow(chosenLogs)
+                            onDismiss()
+                        },
+                        enabled = chosenLogs.isNotEmpty(),
+                        modifier = Modifier.focusRequester(primaryFocusRequester),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Insert & Ask AI", fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    ) {
+        if (activeVehicleFullDetails.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CleanGreenDark.copy(alpha = 0.12f))
+                    .border(1.dp, CleanGreenDark.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.DirectionsCar,
+                    contentDescription = null,
+                    tint = CleanGreenDark,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ACTIVE CAR PROFILE IN DB",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CleanGreenDark
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Select Car Test Logs for AI Knowledge",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Insert recent test & scan logs with car details into the AI system prompt",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
-                    }
+                    Text(
+                        text = activeVehicleFullDetails,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Saved Car Profile Details Banner
-                if (activeVehicleFullDetails.isNotBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(CleanGreenDark.copy(alpha = 0.12f))
-                            .border(1.dp, CleanGreenDark.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+        // Filter & Snapshot Action Row
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item {
+                FilterChip(
+                    selected = !filterActiveCarOnly,
+                    onClick = { filterActiveCarOnly = false },
+                    label = { Text("All Cars (${availableLogs.size})", fontSize = 11.sp, maxLines = 1) }
+                )
+            }
+            if (activeVehicleId != null) {
+                item {
+                    FilterChip(
+                        selected = filterActiveCarOnly,
+                        onClick = { filterActiveCarOnly = true },
+                        label = { Text("Active: $activeVehicleName", fontSize = 11.sp, maxLines = 1) }
+                    )
+                }
+            }
+            item {
+                AssistChip(
+                    onClick = {
+                        if (canSnapshotCurrentState) {
+                            scope.launch {
+                                val created = onSnapshotCurrentState()
+                                if (created != null) {
+                                    selectedIds = selectedIds + created.sessionId
+                                }
+                            }
+                        }
+                    },
+                    enabled = canSnapshotCurrentState,
+                    leadingIcon = {
                         Icon(
-                            Icons.Default.DirectionsCar,
+                            Icons.Default.AddCircleOutline,
                             contentDescription = null,
-                            tint = CleanGreenDark,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(15.dp),
+                            tint = if (canSnapshotCurrentState) CleanGreenDark else MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "ACTIVE CAR PROFILE IN DB",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = CleanGreenDark
-                            )
-                            Text(
-                                text = activeVehicleFullDetails,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
-                // Filter & Snapshot Action Row
-                androidx.compose.foundation.lazy.LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        FilterChip(
-                            selected = !filterActiveCarOnly,
-                            onClick = { filterActiveCarOnly = false },
-                            label = { Text("All Cars (${availableLogs.size})", fontSize = 11.sp, maxLines = 1) }
-                        )
-                    }
-                    if (activeVehicleId != null) {
-                        item {
-                            FilterChip(
-                                selected = filterActiveCarOnly,
-                                onClick = { filterActiveCarOnly = true },
-                                label = { Text("Active: $activeVehicleName", fontSize = 11.sp, maxLines = 1) }
-                            )
-                        }
-                    }
-                    item {
-                        AssistChip(
-                            onClick = {
-                                scope.launch {
-                                    val created = onSnapshotCurrentState()
-                                    if (created != null) {
-                                        selectedIds = selectedIds + created.sessionId
-                                    }
-                                }
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.AddCircleOutline,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                    tint = CleanGreenDark
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = "Log Current State",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant
-                            )
-                        )
-                    }
-                }
-
-                // Select All / Clear Row
-                if (filteredLogs.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    },
+                    label = {
                         Text(
-                            text = "${selectedIds.size} of ${filteredLogs.size} log(s) selected for AI system prompt",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
+                            text = if (canSnapshotCurrentState) "Log Current State" else "Log State (Connect OBD)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
-                        Row {
-                            TextButton(
-                                onClick = { selectedIds = filteredLogs.map { it.sessionId }.toSet() }
-                            ) {
-                                Text("Select All", fontSize = 11.sp)
-                            }
-                            TextButton(
-                                onClick = { selectedIds = emptySet() }
-                            ) {
-                                Text("Clear", fontSize = 11.sp)
-                            }
-                        }
+                    },
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                )
+            }
+        }
+
+        // Select All / Clear Row
+        if (filteredLogs.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${selectedIds.size} of ${filteredLogs.size} log(s) selected for AI system prompt",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row {
+                    TextButton(
+                        onClick = { selectedIds = filteredLogs.map { it.sessionId }.toSet() }
+                    ) {
+                        Text("Select All", fontSize = 11.sp)
+                    }
+                    TextButton(
+                        onClick = { selectedIds = emptySet() }
+                    ) {
+                        Text("Clear", fontSize = 11.sp)
                     }
                 }
+            }
+        }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+        Spacer(modifier = Modifier.height(8.dp))
 
-                // Logs List or Empty State
-                if (filteredLogs.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(24.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.History,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(42.dp)
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "No Recent Car Test Logs Found",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Run a 10-Min Dynamic Drive Test, a DTC Scan in Diagnostics, or tap 'Log Current State' below to record a timestamped diagnostic log for your car.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        val created = onSnapshotCurrentState()
-                                        if (created != null) {
-                                            selectedIds = selectedIds + created.sessionId
-                                        }
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Record Current Car State as Log")
-                            }
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(filteredLogs, key = { it.sessionId }) { log ->
-                            val isSelected = selectedIds.contains(log.sessionId)
-                            CarLogItemCard(
-                                log = log,
-                                isSelected = isSelected,
-                                onToggle = {
-                                    selectedIds = if (isSelected) {
-                                        selectedIds - log.sessionId
-                                    } else {
-                                        selectedIds + log.sessionId
-                                    }
-                                },
-                                onDelete = {
-                                    selectedIds = selectedIds - log.sessionId
-                                    onDeleteLog(log.sessionId)
-                                }
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+        if (filteredLogs.isEmpty()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 24.dp, horizontal = 12.dp)
+            ) {
+                Icon(
+                    Icons.Default.History,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(42.dp)
+                )
                 Spacer(modifier = Modifier.height(10.dp))
-
-                // Modal Footer Buttons
-                val chosenLogs = availableLogs.filter { selectedIds.contains(it.sessionId) }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("Cancel", maxLines = 1)
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = {
-                                onApplySelection(chosenLogs)
-                                onDismiss()
+                Text(
+                    text = "No Recent Car Test Logs Found",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Run a 10-Min Dynamic Drive Test, a DTC Scan in Diagnostics, or connect your OBD-II device to record a timestamped diagnostic snapshot.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val created = onSnapshotCurrentState()
+                            if (created != null) {
+                                selectedIds = selectedIds + created.sessionId
                             }
-                        ) {
-                            Text(
-                                text = if (chosenLogs.isEmpty()) "Detach Logs" else "Insert (${chosenLogs.size})",
-                                fontSize = 12.sp,
-                                maxLines = 1
-                            )
                         }
-
-                        Button(
-                            onClick = {
-                                onApplyAndAnalyzeNow(chosenLogs)
-                                onDismiss()
-                            },
-                            enabled = chosenLogs.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("Insert & Ask AI", fontSize = 12.sp, maxLines = 1)
+                    },
+                    enabled = canSnapshotCurrentState
+                ) {
+                    Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (canSnapshotCurrentState) "Record Current Car State as Log" else "Connect OBD-II to Record Snapshot")
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                filteredLogs.forEach { log ->
+                    val isSelected = selectedIds.contains(log.sessionId)
+                    CarLogItemCard(
+                        log = log,
+                        isSelected = isSelected,
+                        onToggle = {
+                            selectedIds = if (isSelected) {
+                                selectedIds - log.sessionId
+                            } else {
+                                selectedIds + log.sessionId
+                            }
+                        },
+                        onDelete = {
+                            selectedIds = selectedIds - log.sessionId
+                            onDeleteLog(log.sessionId)
                         }
-                    }
+                    )
                 }
             }
         }
@@ -401,14 +354,23 @@ private fun CarLogItemCard(
     log: CarLogSummary,
     isSelected: Boolean,
     onToggle: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-    val bgColor = if (isSelected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-    }
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+        animationSpec = tween(200),
+        label = "LogCardBorder"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+        },
+        animationSpec = tween(200),
+        label = "LogCardBg"
+    )
 
     val badgeColor = when (log.sessionType) {
         SessionType.DRIVE_TEST -> CleanGreenDark
@@ -417,7 +379,7 @@ private fun CarLogItemCard(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(bgColor)
@@ -425,7 +387,6 @@ private fun CarLogItemCard(
             .clickable { onToggle() }
             .padding(12.dp)
     ) {
-        // Top Row: Checkbox + Date & Time + Test Type Badge + Delete
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -482,7 +443,6 @@ private fun CarLogItemCard(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Car Details Row
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 Icons.Default.DirectionsCar,
@@ -509,13 +469,12 @@ private fun CarLogItemCard(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Drive Test Score & Grades (if Drive Test session)
         if (log.driveTestScore != null) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background( Color(0xFF0E1525))
+                    .background(Color(0xFF0E1525))
                     .padding(8.dp)
             ) {
                 Column {
@@ -568,7 +527,6 @@ private fun CarLogItemCard(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // DTC Summary & Telemetry Summary
         Text(
             text = if (log.dtcCodes.isEmpty()) {
                 "DTCs: 0 Trouble Codes"

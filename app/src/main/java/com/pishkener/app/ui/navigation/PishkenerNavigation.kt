@@ -13,7 +13,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -172,6 +175,7 @@ fun PishkenerAppNavigation(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MainAppScreen(
     repository: PishkenerRepository,
@@ -183,6 +187,7 @@ private fun MainAppScreen(
 
     var backProgress by remember { mutableFloatStateOf(0f) }
     var isBackSwiping by remember { mutableStateOf(false) }
+    val isImeVisible = WindowInsets.isImeVisible
 
     // Intercept system/gesture back when there are sub-screens in the backstack
     PredictiveBackHandler(enabled = tabBackStack.size > 1) { progressFlow ->
@@ -218,24 +223,26 @@ private fun MainAppScreen(
 
     Scaffold(
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.primary
-            ) {
-                NavTab.values().forEach { tab ->
-                    NavigationBarItem(
-                        selected = currentTab == tab,
-                        onClick = { onTabSelect(tab) },
-                        icon = { Icon(tab.icon, contentDescription = tab.title) },
-                        label = { Text(tab.title, style = MaterialTheme.typography.labelSmall) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            indicatorColor = MaterialTheme.colorScheme.surfaceVariant
+            if (!isImeVisible) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary
+                ) {
+                    NavTab.values().forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentTab == tab,
+                            onClick = { onTabSelect(tab) },
+                            icon = { Icon(tab.icon, contentDescription = tab.title) },
+                            label = { Text(tab.title, style = MaterialTheme.typography.labelSmall) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                indicatorColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -337,6 +344,9 @@ private fun TabContent(
         )
         NavTab.DIAGNOSTICS -> DiagnosticsScreen(repository = repository)
         NavTab.ASSISTANT -> AssistantScreen(repository = repository)
-        NavTab.HISTORY -> HistoryScreen(repository = repository)
+        NavTab.HISTORY -> HistoryScreen(
+            repository = repository,
+            onNavigateToAiReport = onNavigateToAiReport
+        )
     }
 }

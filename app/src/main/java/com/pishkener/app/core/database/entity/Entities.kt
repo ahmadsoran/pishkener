@@ -282,21 +282,29 @@ data class AIReportEntity(
 
 @Entity(
     tableName = "ai_chat_messages",
-    foreignKeys = [
-        ForeignKey(
-            entity = ScanSessionEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["sessionId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
-    indices = [Index(value = ["sessionId"]), Index(value = ["timestampMs"])]
+    indices = [
+        Index(value = ["conversationId"]),
+        Index(value = ["sessionId"]),
+        Index(value = ["timestampMs"])
+    ]
 )
 data class AIChatMessageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val sessionId: Long,
+    val conversationId: String = "general",
+    val sessionId: Long? = null,
     val timestampMs: Long = System.currentTimeMillis(),
     val role: MessageRole,
     val messageText: String,
     val referencedPidsJson: String? = null
+)
+
+/**
+ * Single-row table holding the in-progress 10-minute drive test so it survives app restarts,
+ * process death and Bluetooth drops. The row is deleted once the log is saved or the user resets.
+ */
+@Entity(tableName = "drive_test_progress")
+data class DriveTestProgressEntity(
+    @PrimaryKey val id: Int = 1,
+    val snapshotJson: String,
+    val updatedMs: Long = System.currentTimeMillis()
 )

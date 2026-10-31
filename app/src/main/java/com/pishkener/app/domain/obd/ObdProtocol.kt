@@ -14,11 +14,5 @@ enum class ObdProtocol(
     ISO_15765_4_CAN_11_500("6", "ISO 15765-4 CAN (11 bit ID, 500 kbaud)", listOf("ATSP6")),
     ISO_15765_4_CAN_29_500("7", "ISO 15765-4 CAN (29 bit ID, 500 kbaud)", listOf("ATSP7")),
     ISO_15765_4_CAN_11_250("8", "ISO 15765-4 CAN (11 bit ID, 250 kbaud)", listOf("ATSP8")),
-    ISO_15765_4_CAN_29_250("9", "ISO 15765-4 CAN (29 bit ID, 250 kbaud)", listOf("ATSP9")),
-    MITSUBISHI_MUT2("3", "Mitsubishi Galant MUT-II (ISO 9141-2 / 686AF1)", listOf(
-        "ATSP3",
-        "ATIB10",
-        "ATSH 686AF1",
-        "ATSI"
-    ))
+    ISO_15765_4_CAN_29_250("9", "ISO 15765-4 CAN (29 bit ID, 250 kbaud)", listOf("ATSP9"))
 }

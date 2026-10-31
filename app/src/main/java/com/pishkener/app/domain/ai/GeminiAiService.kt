@@ -302,6 +302,19 @@ class GeminiAiService(
         return attempts.distinctBy { "${it.modelId}_${it.enableSearch}" }
     }
 
+    suspend fun generateJsonContent(promptText: String): Result<String> = withContext(Dispatchers.IO) {
+        val activeKey = getProviderApiKey(currentProvider)
+        if (activeKey.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("${currentProvider.displayName} API key is required. Please configure your key in Settings or Mechanic Assistant.")
+            )
+        }
+        when (currentProvider) {
+            AiProvider.GEMINI -> generateGeminiContent(activeKey, promptText, preferSearch = true, jsonMode = true)
+            else -> generateRawContent(promptText)
+        }
+    }
+
     suspend fun generateRawContent(promptText: String): Result<String> = withContext(Dispatchers.IO) {
         val activeKey = getProviderApiKey(currentProvider)
         if (activeKey.isBlank()) {

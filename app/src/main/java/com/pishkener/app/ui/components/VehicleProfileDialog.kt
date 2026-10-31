@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,12 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
@@ -29,9 +28,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -62,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,7 +74,7 @@ import com.pishkener.app.core.database.entity.VehicleEntity
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.ai.AiProvider
 import com.pishkener.app.domain.ai.VehicleProfileGenerationResult
-import com.pishkener.app.domain.obd.K03RatSupportResult
+import com.pishkener.app.domain.obd.StandardObdSupportResult
 import com.pishkener.app.ui.theme.CleanGreenDark
 import com.pishkener.app.ui.theme.ErrorRedDark
 import com.pishkener.app.ui.theme.WarningAmberDark
@@ -80,7 +83,7 @@ import kotlinx.coroutines.launch
 /**
  * Forced startup Car Profile Setup screen shown before the user enters the app.
  * Saves the user's real car profile details into SQLite (`vehicles` table) and uses
- * the universal K03Rat/OBD-2-Kotlin-Library commands (`vehicle_commands` where `isGeneral = true`)
+ * the universal Torque Pro SAE J1979 commands (`vehicle_commands` where `isGeneral = true`)
  * by default without requiring an AI API key or running automatic checks.
  */
 @Composable
@@ -379,7 +382,7 @@ fun ForcedInitialCarProfileSetupScreen(
 
 /**
  * Dialog opened from the Dashboard "Check Car Support" button.
- * Manually checks whether the default K03Rat/OBD-2-Kotlin-Library commands support the user's
+ * Manually checks whether the default Torque Pro SAE J1979 commands support the user's
  * active car profile, and if not (or if OEM commands are missing), offers an option to search
  * online with Gemini AI (with inline API key setup if not configured yet).
  */
@@ -401,7 +404,7 @@ fun CarSupportCheckDialog(
     }
 
     var isChecking by remember { mutableStateOf(true) }
-    var checkResult by remember { mutableStateOf<K03RatSupportResult?>(null) }
+    var checkResult by remember { mutableStateOf<StandardObdSupportResult?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var showInlineApiKeyInput by remember { mutableStateOf(false) }
@@ -412,7 +415,7 @@ fun CarSupportCheckDialog(
     LaunchedEffect(activeVehicle?.id) {
         isChecking = true
         errorMessage = null
-        val res = repository.checkK03RatLibrarySupportForCar(activeVehicle?.id)
+        val res = repository.checkStandardObdSupportForCar(activeVehicle?.id)
         isChecking = false
         if (res.isSuccess) {
             checkResult = res.getOrThrow()
@@ -429,7 +432,7 @@ fun CarSupportCheckDialog(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .padding(vertical = 24.dp),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(
@@ -445,7 +448,7 @@ fun CarSupportCheckDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(
-                            Icons.Default.FactCheck,
+                            Icons.AutoMirrored.Filled.FactCheck,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(26.dp)
@@ -485,7 +488,7 @@ fun CarSupportCheckDialog(
                         CircularProgressIndicator(modifier = Modifier.size(32.dp))
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Checking K03Rat/OBD-2-Kotlin-Library command compatibility...",
+                            text = "Checking Torque Pro SAE J1979 command compatibility...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -631,7 +634,7 @@ fun CarSupportCheckDialog(
                                         isSearchingAiOnline = false
                                         if (aiRes.isSuccess) {
                                             aiSuccessResult = aiRes.getOrThrow()
-                                            val refreshed = repository.checkK03RatLibrarySupportForCar(v.id)
+                                            val refreshed = repository.checkStandardObdSupportForCar(v.id)
                                             if (refreshed.isSuccess) {
                                                 checkResult = refreshed.getOrThrow()
                                             }
@@ -697,7 +700,7 @@ fun CarSupportCheckDialog(
                             scope.launch {
                                 isChecking = true
                                 errorMessage = null
-                                val res = repository.checkK03RatLibrarySupportForCar(activeVehicle?.id)
+                                val res = repository.checkStandardObdSupportForCar(activeVehicle?.id)
                                 isChecking = false
                                 if (res.isSuccess) {
                                     checkResult = res.getOrThrow()
@@ -734,9 +737,12 @@ fun VehicleProfileDialog(
     val scope = rememberCoroutineScope()
     val vehicles by repository.allVehicles.collectAsState(initial = emptyList())
     val activeVehicle by repository.activeVehicle.collectAsState()
+    val driveTestState by repository.driveTestState.collectAsState()
+    val isDriveTestInProgress = driveTestState.isInProgress
 
     var showCreateOrAiForm by remember { mutableStateOf(initialShowCreateForm) }
     var prefillVehicle by remember { mutableStateOf<VehicleEntity?>(null) }
+    var detailVehicle by remember { mutableStateOf<VehicleEntity?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
 
@@ -747,164 +753,173 @@ fun VehicleProfileDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.85f),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp)
+    PishkenerDialog(
+        onDismissRequest = onDismiss,
+        icon = Icons.Default.DirectionsCar,
+        title = "Garage",
+        subtitle = "${vehicles.size} saved profile${if (vehicles.size == 1) "" else "s"} · tap one for details",
+        maxHeightFraction = 0.88f,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Top Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.DirectionsCar,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Car Profiles",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Saved vehicle details & ECU configurations",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
-                    }
+                    Text("Close")
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Action Buttons: Add Car Profile or Get Commands with AI
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Button(
+                    onClick = {
+                        prefillVehicle = null
+                        showCreateOrAiForm = true
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = CleanGreenDark)
                 ) {
-                    Button(
-                        onClick = {
-                            prefillVehicle = null
-                            showCreateOrAiForm = true
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = CleanGreenDark, contentColor = Color.White)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Add Car Profile", fontSize = 11.sp, maxLines = 1)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            prefillVehicle = activeVehicle
-                            showCreateOrAiForm = true
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("AI Commands", fontSize = 11.sp, maxLines = 1)
-                    }
-                }
-
-                statusMessage?.let { msg ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isError) ErrorRedDark else CleanGreenDark
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Text(
-                    text = "SAVED CAR PROFILES (${vehicles.size}):",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                if (vehicles.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Default.DirectionsCar,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "No car profiles saved yet",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(vehicles, key = { it.id }) { vehicle ->
-                            val counts = commandCounts[vehicle.id]
-                            VehicleCardItem(
-                                vehicle = vehicle,
-                                isActive = activeVehicle?.id == vehicle.id,
-                                generalCmdCount = counts?.first ?: 36,
-                                oemCmdCount = counts?.second ?: 0,
-                                onSelect = {
-                                    scope.launch {
-                                        val res = repository.selectActiveVehicle(vehicle.id)
-                                        if (res.isSuccess) {
-                                            statusMessage = "Activated ${vehicle.year} ${vehicle.make} ${vehicle.model} ${vehicle.trim}."
-                                            isError = false
-                                        }
-                                    }
-                                },
-                                onDelete = {
-                                    scope.launch {
-                                        val res = repository.deleteVehicleProfile(vehicle.id)
-                                        if (res.isFailure) {
-                                            statusMessage = res.exceptionOrNull()?.message
-                                            isError = true
-                                        } else {
-                                            statusMessage = "Car profile deleted."
-                                            isError = false
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                    }
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add vehicle")
                 }
             }
         }
+    ) {
+        statusMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isError) ErrorRedDark else CleanGreenDark,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+        }
+
+        activeVehicle?.let { active ->
+            ActiveVehicleHeroCard(
+                vehicle = active,
+                generalCmdCount = commandCounts[active.id]?.first ?: 0,
+                oemCmdCount = commandCounts[active.id]?.second ?: 0,
+                onOpenDetails = { detailVehicle = active }
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        if (isDriveTestInProgress) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(WarningAmberDark.copy(alpha = 0.12f))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Warning, contentDescription = null, tint = WarningAmberDark, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Drive test in progress — finish before switching profiles.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        Text(
+            text = "All vehicles",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (vehicles.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    Icons.Default.DirectionsCar,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(52.dp)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "No vehicles yet",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Add your car to tie OBD commands, logs, and AI to the right ECU.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                vehicles.forEach { vehicle ->
+                    val counts = commandCounts[vehicle.id]
+                    VehicleProfileListRow(
+                        vehicle = vehicle,
+                        isActive = activeVehicle?.id == vehicle.id,
+                        oemCmdCount = counts?.second ?: 0,
+                        onClick = { detailVehicle = vehicle }
+                    )
+                }
+            }
+        }
+    }
+
+    detailVehicle?.let { vehicle ->
+        val counts = commandCounts[vehicle.id]
+        VehicleProfileDetailDialog(
+            vehicle = vehicle,
+            isActive = activeVehicle?.id == vehicle.id,
+            generalCmdCount = counts?.first ?: 0,
+            oemCmdCount = counts?.second ?: 0,
+            selectionEnabled = !isDriveTestInProgress,
+            canDelete = vehicles.size > 1 && !isDriveTestInProgress,
+            onDismiss = { detailVehicle = null },
+            onSelect = {
+                scope.launch {
+                    val res = repository.selectActiveVehicle(vehicle.id)
+                    if (res.isSuccess) {
+                        statusMessage = "Now using ${vehicle.year} ${vehicle.make} ${vehicle.model}."
+                        isError = false
+                        detailVehicle = null
+                    } else {
+                        statusMessage = res.exceptionOrNull()?.message
+                        isError = true
+                    }
+                }
+            },
+            onEdit = {
+                detailVehicle = null
+                prefillVehicle = vehicle
+                showCreateOrAiForm = true
+            },
+            onAiCommands = {
+                detailVehicle = null
+                prefillVehicle = vehicle
+                showCreateOrAiForm = true
+            },
+            onDelete = {
+                scope.launch {
+                    val res = repository.deleteVehicleProfile(vehicle.id)
+                    if (res.isFailure) {
+                        statusMessage = res.exceptionOrNull()?.message
+                        isError = true
+                    } else {
+                        statusMessage = "Profile removed."
+                        isError = false
+                        detailVehicle = null
+                    }
+                }
+            }
+        )
     }
 
     if (showCreateOrAiForm) {
@@ -917,7 +932,7 @@ fun VehicleProfileDialog(
                 scope.launch {
                     commandCounts[vehicle.id] = repository.getCommandCountsForVehicle(vehicle.id)
                 }
-                statusMessage = "Saved ${vehicle.year} ${vehicle.make} ${vehicle.model} ${vehicle.trim} profile!"
+                statusMessage = "Saved ${vehicle.year} ${vehicle.make} ${vehicle.model}."
                 isError = false
             },
             onProfileGenerated = { res ->
@@ -925,7 +940,8 @@ fun VehicleProfileDialog(
                 scope.launch {
                     commandCounts[res.vehicle.id] = repository.getCommandCountsForVehicle(res.vehicle.id)
                 }
-                statusMessage = "AI saved OEM commands for ${res.vehicle.year} ${res.vehicle.make} ${res.vehicle.model}! (${res.supportedLivePidsCount} PIDs, ${res.supportedResetsCount} Resets, ${res.supportedActuatorsCount} Actuators)"
+                statusMessage =
+                    "AI added ${res.supportedLivePidsCount} PIDs, ${res.supportedResetsCount} resets, ${res.supportedActuatorsCount} actuators."
                 isError = false
             }
         )
@@ -933,137 +949,298 @@ fun VehicleProfileDialog(
 }
 
 @Composable
-fun VehicleCardItem(
+private fun ActiveVehicleHeroCard(
     vehicle: VehicleEntity,
-    isActive: Boolean,
-    generalCmdCount: Int = 36,
-    oemCmdCount: Int = 0,
-    onSelect: () -> Unit,
-    onDelete: () -> Unit
+    generalCmdCount: Int,
+    oemCmdCount: Int,
+    onOpenDetails: () -> Unit
 ) {
-    Card(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .border(
-                width = if (isActive) 2.dp else 1.dp,
-                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                shape = RoundedCornerShape(12.dp)
-            ),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface
-        )
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpenDetails)
+            .padding(16.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${vehicle.year} ${vehicle.make} ${vehicle.model} ${vehicle.trim}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${vehicle.engineCode} • ${vehicle.engineDisplacementLiters}L • ${vehicle.fuelType}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (isActive) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(CleanGreenDark)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "ACTIVE",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Protocol and Command Count Chips
-            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item {
-                    val shortProto = (vehicle.preferredProtocol ?: "Standard OBD")
-                        .substringBefore("(")
-                        .trim()
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(shortProto, fontSize = 11.sp, maxLines = 1) },
-                        colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = {},
-                        label = {
-                            Text(
-                                text = if (oemCmdCount > 0) "$generalCmdCount Std + $oemCmdCount OEM Cmds" else "$generalCmdCount Std OBD-II Cmds",
-                                fontSize = 11.sp,
-                                maxLines = 1
-                            )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                    )
-                }
-            }
-
-            vehicle.notes?.let { note ->
-                Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                StatusPill(text = "Active now", color = CleanGreenDark)
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2
+                    text = "${vehicle.year} ${vehicle.make} ${vehicle.model}",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${vehicle.trim} · ${vehicle.engineCode}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Actions
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = "Delete",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "View details",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AssistChip(
+                onClick = {},
+                label = { Text("${vehicle.engineDisplacementLiters}L ${vehicle.fuelType}", fontSize = 11.sp) }
+            )
+            AssistChip(
+                onClick = {},
+                label = {
+                    Text(
+                        if (oemCmdCount > 0) "$generalCmdCount std + $oemCmdCount OEM" else "$generalCmdCount OBD commands",
+                        fontSize = 11.sp
                     )
                 }
+            )
+        }
+    }
+}
 
-                Spacer(modifier = Modifier.width(6.dp))
+@Composable
+private fun VehicleProfileListRow(
+    vehicle: VehicleEntity,
+    isActive: Boolean,
+    oemCmdCount: Int,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            )
+            .border(
+                1.dp,
+                if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "${vehicle.year} ${vehicle.make} ${vehicle.model}",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = buildString {
+                    append(vehicle.trim)
+                    append(" · ")
+                    append(vehicle.engineCode)
+                    if (oemCmdCount > 0) append(" · $oemCmdCount OEM cmds")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+        if (isActive) {
+            StatusPill(text = "Active", color = CleanGreenDark, modifier = Modifier.padding(end = 4.dp))
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
 
+@Composable
+fun VehicleProfileDetailDialog(
+    vehicle: VehicleEntity,
+    isActive: Boolean,
+    generalCmdCount: Int,
+    oemCmdCount: Int,
+    selectionEnabled: Boolean,
+    canDelete: Boolean,
+    onDismiss: () -> Unit,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+    onAiCommands: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val protocolShort = (vehicle.preferredProtocol ?: "Automatic OBD-II")
+        .substringBefore("(")
+        .trim()
+    val headerLine = vehicle.targetHeader?.takeIf { it.isNotBlank() && !it.equals("AUTO", ignoreCase = true) }
+
+    PishkenerDialog(
+        onDismissRequest = onDismiss,
+        icon = Icons.Default.Speed,
+        title = "${vehicle.make} ${vehicle.model}",
+        subtitle = "${vehicle.year} · ${vehicle.trim}",
+        maxHeightFraction = 0.9f,
+        footer = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!isActive) {
                     Button(
                         onClick = onSelect,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        enabled = selectionEnabled,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Select Car", fontSize = 12.sp)
+                        Text(if (selectionEnabled) "Use this vehicle" else "Unavailable during drive test")
                     }
-                } else {
-                    OutlinedButton(onClick = {}, enabled = false) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Active", fontSize = 12.sp)
+                        Text("Edit")
+                    }
+                    OutlinedButton(onClick = onAiCommands, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("AI cmds")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDelete, enabled = canDelete) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Delete", color = if (canDelete) ErrorRedDark else MaterialTheme.colorScheme.outline)
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("Close")
                     }
                 }
             }
         }
+    ) {
+        if (isActive) {
+            StatusPill(text = "Active profile", color = CleanGreenDark)
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        ProfileDetailSectionTitle("Powertrain")
+        ProfileSpecGrid(
+            ProfileSpec("Engine", vehicle.engineCode),
+            ProfileSpec("Displacement", "${vehicle.engineDisplacementLiters} L"),
+            ProfileSpec("Fuel", vehicle.fuelType)
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+        ProfileDetailSectionTitle("OBD & commands")
+        ProfileSpecGrid(
+            ProfileSpec("Protocol", protocolShort),
+            ProfileSpec("ECU header", headerLine ?: "Auto (7E0 / standard)"),
+            ProfileSpec("Command library", if (oemCmdCount > 0) "$generalCmdCount standard + $oemCmdCount OEM" else "$generalCmdCount standard (Torque J1979)")
+        )
+
+        vehicle.customInitCommands?.lines()?.firstOrNull { it.isNotBlank() }?.let { firstInit ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Init: ${firstInit.trim()}${if ((vehicle.customInitCommands?.lines()?.count { it.isNotBlank() } ?: 0) > 1) "…" else ""}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        ProfileDetailSectionTitle("Performance model")
+        ProfileSpecGrid(
+            ProfileSpec("Weight", "${vehicle.curbWeightKg.toInt()} kg"),
+            ProfileSpec("Drag Cd", vehicle.dragCoefficient.toString()),
+            ProfileSpec("VE", "${vehicle.volumetricEfficiencyPct.toInt()}%")
+        )
+
+        vehicle.notes?.takeIf { it.isNotBlank() }?.let { notes ->
+            Spacer(modifier = Modifier.height(16.dp))
+            ProfileDetailSectionTitle("Notes")
+            Text(
+                text = notes,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+
+        vehicle.vin?.takeIf { it.isNotBlank() }?.let { vin ->
+            Spacer(modifier = Modifier.height(12.dp))
+            ProfileSpecRow(label = "VIN", value = vin)
+        }
+    }
+}
+
+private data class ProfileSpec(val label: String, val value: String)
+
+@Composable
+private fun ProfileDetailSectionTitle(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = text.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            letterSpacing = 0.8.sp
+        )
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+}
+
+@Composable
+private fun ProfileSpecGrid(vararg specs: ProfileSpec) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        specs.forEach { spec ->
+            ProfileSpecRow(label = spec.label, value = spec.value)
+        }
+    }
+}
+
+@Composable
+private fun ProfileSpecRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(110.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -1100,254 +1277,205 @@ fun AiCarConfigFormDialog(
     var isGenerating by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    Dialog(onDismissRequest = { if (!isGenerating) onDismiss() }) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(20.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+    PishkenerDialog(
+        onDismissRequest = { if (!isGenerating) onDismiss() },
+        dismissible = !isGenerating,
+        icon = if (initialVehicle != null) Icons.Default.Edit else Icons.Default.Add,
+        title = if (initialVehicle != null) "Edit vehicle" else "New vehicle",
+        subtitle = "Torque-style OBD by default · AI optional for OEM commands",
+        maxHeightFraction = 0.92f,
+        footer = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val parsedYear = yearStr.toIntOrNull() ?: 2015
+                        val parsedDisp = displacementStr.toDoubleOrNull() ?: 2.0
+                        if (make.isBlank() || model.isBlank()) {
+                            errorMessage = "Make and model are required."
+                            return@Button
+                        }
+                        errorMessage = null
+                        scope.launch {
+                            val res = repository.saveCarProfile(
+                                make = make.trim(),
+                                model = model.trim(),
+                                year = parsedYear,
+                                trim = trim.trim().ifBlank { "Base" },
+                                engine = engine.trim().ifBlank { "Standard Engine" },
+                                displacementLiters = parsedDisp,
+                                fuelType = fuelType.trim().ifBlank { "GASOLINE" },
+                                notes = extraNotes.trim(),
+                                existingVehicleId = initialVehicle?.id
+                            )
+                            if (res.isSuccess) {
+                                onCarProfileSaved(res.getOrThrow())
+                            } else {
+                                errorMessage = res.exceptionOrNull()?.message
+                            }
+                        }
+                    },
+                    enabled = !isGenerating && make.isNotBlank() && model.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = CleanGreenDark)
+                ) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (initialVehicle != null) "Update Car Profile & AI Commands" else "Car Profile Details",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("Save profile (standard OBD)")
                 }
+                OutlinedButton(
+                    onClick = {
+                        val parsedYear = yearStr.toIntOrNull() ?: 2015
+                        if (make.isBlank() || model.isBlank()) {
+                            errorMessage = "Make and model are required."
+                            return@OutlinedButton
+                        }
+                        val keyToUse = apiKeyDraft.trim().ifBlank { savedApiKey.trim() }
+                        if (keyToUse.isBlank()) {
+                            showApiKeyField = true
+                            errorMessage = "Add ${activeProvider.displayName} API key to search OEM commands online."
+                            return@OutlinedButton
+                        }
+                        if (apiKeyDraft.isNotBlank() && apiKeyDraft != savedApiKey) {
+                            repository.saveApiKeyForProvider(activeProvider, apiKeyDraft.trim())
+                        }
+                        isGenerating = true
+                        errorMessage = null
+                        scope.launch {
+                            val res = repository.generateCarProfileWithAi(
+                                make = make.trim(),
+                                model = model.trim(),
+                                year = parsedYear,
+                                trim = trim.trim(),
+                                engine = engine.trim(),
+                                notes = extraNotes.trim(),
+                                targetVehicleId = initialVehicle?.id
+                            )
+                            isGenerating = false
+                            if (res.isSuccess) {
+                                onProfileGenerated(res.getOrThrow())
+                            } else {
+                                errorMessage = res.exceptionOrNull()?.message ?: "AI profile generation failed"
+                            }
+                        }
+                    },
+                    enabled = !isGenerating && make.isNotBlank() && model.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Discover OEM commands (AI)")
+                }
+                TextButton(onClick = onDismiss, enabled = !isGenerating, modifier = Modifier.align(Alignment.End)) {
+                    Text("Cancel")
+                }
+            }
+        }
+    ) {
+        ProfileDetailSectionTitle("Identity")
+        OutlinedTextField(
+            value = make,
+            onValueChange = { make = it },
+            label = { Text("Make") },
+            placeholder = { Text("Toyota, Ford, BMW…") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = model,
+            onValueChange = { model = it },
+            label = { Text("Model") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = yearStr,
+                onValueChange = { yearStr = it },
+                label = { Text("Year") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = trim,
+                onValueChange = { trim = it },
+                label = { Text("Trim") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+        }
 
-                Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+        ProfileDetailSectionTitle("Powertrain")
+        OutlinedTextField(
+            value = engine,
+            onValueChange = { engine = it },
+            label = { Text("Engine") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = displacementStr,
+                onValueChange = { displacementStr = it },
+                label = { Text("Displacement (L)") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = fuelType,
+                onValueChange = { fuelType = it },
+                label = { Text("Fuel") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        ProfileDetailSectionTitle("Notes")
+        OutlinedTextField(
+            value = extraNotes,
+            onValueChange = { extraNotes = it },
+            label = { Text("Market, turbo, transmission…") },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2
+        )
+
+        if (showApiKeyField) {
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = apiKeyDraft,
+                onValueChange = { apiKeyDraft = it },
+                label = { Text("${activeProvider.displayName} API key") },
+                placeholder = { Text(activeProvider.keyPlaceholder) },
+                leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+        }
+
+        errorMessage?.let { err ->
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(text = err, style = MaterialTheme.typography.bodySmall, color = ErrorRedDark)
+        }
+
+        if (isGenerating) {
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = "Save your car profile to use the built-in OBD-2 Kotlin Library commands by default, or use Gemini AI to search online for OEM-specific commands for this car.",
+                    text = "Researching ${yearStr} ${make} ${model}…",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
                 )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                OutlinedTextField(
-                    value = make,
-                    onValueChange = { make = it },
-                    label = { Text("Brand / Make * (e.g. Toyota, Honda, Ford)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it },
-                    label = { Text("Model * (e.g. Camry, Civic, Mustang)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = yearStr,
-                        onValueChange = { yearStr = it },
-                        label = { Text("Year * (e.g. 2018)") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = trim,
-                        onValueChange = { trim = it },
-                        label = { Text("Trim (e.g. SE, GT)") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = engine,
-                    onValueChange = { engine = it },
-                    label = { Text("Engine Code / Spec (e.g. 2.5L 4-Cyl A25A)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = displacementStr,
-                        onValueChange = { displacementStr = it },
-                        label = { Text("Displacement (L)") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = fuelType,
-                        onValueChange = { fuelType = it },
-                        label = { Text("Fuel Type") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = extraNotes,
-                    onValueChange = { extraNotes = it },
-                    label = { Text("Additional notes (USDM, JDM, Turbo, etc.)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-
-                if (showApiKeyField) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = apiKeyDraft,
-                        onValueChange = { apiKeyDraft = it },
-                        label = { Text("${activeProvider.displayName} API Key (Required for AI Search)") },
-                        placeholder = { Text(activeProvider.keyPlaceholder) },
-                        leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                }
-
-                errorMessage?.let { err ->
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "⚠️ $err",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ErrorRedDark
-                    )
-                }
-
-                if (isGenerating) {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Searching online for ${yearStr} ${make} ${model} commands via ${activeProvider.displayName}...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            val parsedYear = yearStr.toIntOrNull() ?: 2015
-                            val parsedDisp = displacementStr.toDoubleOrNull() ?: 2.0
-                            if (make.isBlank() || model.isBlank()) {
-                                errorMessage = "Brand/Make and Model are required."
-                                return@Button
-                            }
-                            errorMessage = null
-                            scope.launch {
-                                val res = repository.saveCarProfile(
-                                    make = make.trim(),
-                                    model = model.trim(),
-                                    year = parsedYear,
-                                    trim = trim.trim().ifBlank { "Base" },
-                                    engine = engine.trim().ifBlank { "Standard Engine" },
-                                    displacementLiters = parsedDisp,
-                                    fuelType = fuelType.trim().ifBlank { "GASOLINE" },
-                                    notes = extraNotes.trim(),
-                                    existingVehicleId = initialVehicle?.id
-                                )
-                                if (res.isSuccess) {
-                                    onCarProfileSaved(res.getOrThrow())
-                                } else {
-                                    errorMessage = res.exceptionOrNull()?.message
-                                }
-                            }
-                        },
-                        enabled = !isGenerating && make.isNotBlank() && model.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = CleanGreenDark, contentColor = Color.White)
-                    ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save Car Profile (Default OBD-2 Library)", fontSize = 12.sp)
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(onClick = onDismiss, enabled = !isGenerating) {
-                            Text("Cancel")
-                        }
-                        Button(
-                            onClick = {
-                                val parsedYear = yearStr.toIntOrNull() ?: 2015
-                                if (make.isBlank() || model.isBlank()) {
-                                    errorMessage = "Brand/Make and Model are required."
-                                    return@Button
-                                }
-                                val keyToUse = apiKeyDraft.trim().ifBlank { savedApiKey.trim() }
-                                if (keyToUse.isBlank()) {
-                                    showApiKeyField = true
-                                    errorMessage = "Enter your ${activeProvider.displayName} API Key above to search online with AI, or tap 'Save Car Profile' to use default library commands."
-                                    return@Button
-                                }
-                                if (apiKeyDraft.isNotBlank() && apiKeyDraft != savedApiKey) {
-                                    repository.saveApiKeyForProvider(activeProvider, apiKeyDraft.trim())
-                                }
-                                isGenerating = true
-                                errorMessage = null
-                                scope.launch {
-                                    val res = repository.generateCarProfileWithAi(
-                                        make = make.trim(),
-                                        model = model.trim(),
-                                        year = parsedYear,
-                                        trim = trim.trim(),
-                                        engine = engine.trim(),
-                                        notes = extraNotes.trim(),
-                                        targetVehicleId = initialVehicle?.id
-                                    )
-                                    isGenerating = false
-                                    if (res.isSuccess) {
-                                        onProfileGenerated(res.getOrThrow())
-                                    } else {
-                                        errorMessage = res.exceptionOrNull()?.message ?: "Failed to generate car profile"
-                                    }
-                                }
-                            },
-                            enabled = !isGenerating && make.isNotBlank() && model.isNotBlank()
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Find Commands Online (AI)", fontSize = 12.sp)
-                        }
-                    }
-                }
             }
         }
     }

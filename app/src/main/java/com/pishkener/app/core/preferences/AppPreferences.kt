@@ -119,6 +119,14 @@ class AppPreferences(context: Context) {
         _hasConfiguredCarProfile.value = configured
     }
 
+    private val _darkMode = MutableStateFlow(prefs.getBoolean(KEY_DARK_MODE, true))
+    val darkMode: StateFlow<Boolean> = _darkMode.asStateFlow()
+
+    fun saveDarkMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_MODE, enabled).apply()
+        _darkMode.value = enabled
+    }
+
     fun saveAiProvider(provider: AiProvider) {
         prefs.edit().putString(KEY_AI_PROVIDER, provider.id).apply()
         _aiProvider.value = provider
@@ -232,5 +240,6 @@ class AppPreferences(context: Context) {
         private const val KEY_GOOGLE_SEARCH = "google_search"
         private const val KEY_LIVE_TOOLS = "live_tools"
         private const val KEY_HAS_CONFIGURED_CAR_PROFILE = "has_configured_car_profile"
+        private const val KEY_DARK_MODE = "dark_mode"
     }
 }

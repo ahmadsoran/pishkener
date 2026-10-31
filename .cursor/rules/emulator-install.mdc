@@ -1,0 +1,12 @@
+---
+description: After changing Pishkener Android app code, reinstall on the running emulator.
+globs: pishkener/**/*
+alwaysApply: false
+---
+
+When you modify Kotlin, resources, or Gradle config under `pishkener/`, finish by reinstalling on the emulator:
+
+1. Ensure an emulator is running (`adb devices`).
+2. Run `pishkener/scripts/install-emu.sh` (uninstall + trim cache + `installDebug` + launch MainActivity).
+
+If install fails with insufficient storage, uninstall the app and run `adb shell pm trim-caches 500M` before retrying.

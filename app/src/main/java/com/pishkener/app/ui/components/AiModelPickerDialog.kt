@@ -1,31 +1,30 @@
 package com.pishkener.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -40,11 +39,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.ai.AiProvider
 import com.pishkener.app.ui.theme.ErrorRedDark
@@ -59,7 +58,8 @@ fun ProviderModelSelector(
     repository: PishkenerRepository,
     provider: AiProvider,
     collapsedCount: Int = 8,
-    onModelSelected: (String) -> Unit = {}
+    onModelSelected: (String) -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
     val fetched by repository.fetchedModels.collectAsState()
@@ -94,7 +94,7 @@ fun ProviderModelSelector(
         if (keyFlow.isNotBlank() && models.isEmpty()) load()
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -116,7 +116,10 @@ fun ProviderModelSelector(
             if (isLoading) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
             } else {
-                TextButton(onClick = { load() }, enabled = keyFlow.isNotBlank()) {
+                TextButton(
+                    onClick = { load() },
+                    enabled = keyFlow.isNotBlank()
+                ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Fetch models", fontSize = 12.sp)
@@ -126,16 +129,16 @@ fun ProviderModelSelector(
 
         if (keyFlow.isBlank()) {
             Text(
-                text = "Enter and save your ${provider.displayName} API key to load its available models.",
+                text = "Enter and save your ${provider.displayName} API key first to load its available models.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 6.dp)
             )
         }
 
-        error?.let {
+        AnimatedVisibility(visible = error != null) {
             Text(
-                text = "⚠️ $it",
+                text = "⚠️ ${error.orEmpty()}",
                 style = MaterialTheme.typography.labelSmall,
                 color = ErrorRedDark,
                 modifier = Modifier.padding(vertical = 4.dp)
@@ -162,15 +165,22 @@ fun ProviderModelSelector(
 
         visible.forEach { option ->
             val selected = option.modelId == savedModelFlowValue
+            val rowBg by animateColorAsState(
+                targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else Color.Transparent,
+                animationSpec = tween(180),
+                label = "ModelRowBg"
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(rowBg)
                     .clickable {
                         repository.saveAiProvider(provider)
                         repository.saveModelForProvider(provider, option.modelId)
                         onModelSelected(option.modelId)
                     }
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = 4.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 RadioButton(
@@ -220,72 +230,56 @@ fun ProviderModelSelector(
 @Composable
 fun AiModelPickerDialog(
     repository: PishkenerRepository,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val activeProvider by repository.preferences.aiProvider.collectAsState()
     var provider by remember { mutableStateOf(activeProvider) }
 
-    Dialog(
+    PishkenerDialog(
+        title = "AI Provider & Model",
+        subtitle = "Switch between Gemini, OpenAI, and Anthropic models",
+        icon = Icons.Default.AutoAwesome,
+        maxHeightFraction = 0.85f,
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .fillMaxHeight(0.8f),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "AI Provider & Model",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AiProvider.values().forEach { p ->
-                        FilterChip(
-                            selected = provider == p,
-                            onClick = {
-                                provider = p
-                                repository.saveAiProvider(p)
-                            },
-                            label = { Text(p.shortName, fontSize = 11.sp, maxLines = 1) },
-                            modifier = Modifier.weight(1f),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    ProviderModelSelector(
-                        repository = repository,
-                        provider = provider,
-                        collapsedCount = 12,
-                        onModelSelected = { onDismiss() }
-                    )
+        modifier = modifier,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Done")
                 }
             }
         }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AiProvider.values().forEach { p ->
+                FilterChip(
+                    selected = provider == p,
+                    onClick = {
+                        provider = p
+                        repository.saveAiProvider(p)
+                    },
+                    label = { Text(p.shortName, fontSize = 11.sp, maxLines = 1) },
+                    modifier = Modifier.weight(1f),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        ProviderModelSelector(
+            repository = repository,
+            provider = provider,
+            collapsedCount = 12,
+            onModelSelected = { onDismiss() }
+        )
     }
 }

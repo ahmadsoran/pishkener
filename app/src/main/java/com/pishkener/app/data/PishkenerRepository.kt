@@ -1,12 +1,14 @@
 package com.pishkener.app.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.pishkener.app.core.database.PishkenerDatabase
 import com.pishkener.app.core.database.VehicleDatabaseSeeder
 import com.pishkener.app.core.database.entity.AIChatMessageEntity
 import com.pishkener.app.core.database.entity.AIReportEntity
 import com.pishkener.app.core.database.entity.CommandCategory
 import com.pishkener.app.core.database.entity.DTCRecordEntity
+import com.pishkener.app.core.database.entity.DriveTestProgressEntity
 import com.pishkener.app.core.database.entity.DriveTestSessionEntity
 import com.pishkener.app.core.database.entity.DriveTestStepEntity
 import com.pishkener.app.core.database.entity.FreezeFrameEntity
@@ -37,19 +39,25 @@ import com.pishkener.app.core.preferences.AppPreferences
 import com.pishkener.app.domain.ai.AiModelCatalog
 import com.pishkener.app.domain.ai.AiModelOption
 import com.pishkener.app.domain.ai.AiProvider
+import com.pishkener.app.domain.ai.ChatMessage
 import com.pishkener.app.domain.ai.DiagnosticEnvelope
 import com.pishkener.app.domain.ai.GeminiAiService
 import com.pishkener.app.domain.ai.GeminiModel
 import com.pishkener.app.domain.ai.MechanicChatAssistant
 import com.pishkener.app.domain.ai.VehicleProfileAiGenerator
 import com.pishkener.app.domain.ai.VehicleProfileGenerationResult
+import com.pishkener.app.domain.drivetest.DriveTestSnapshot
+import com.pishkener.app.domain.drivetest.DriveTestState
 import com.pishkener.app.domain.drivetest.DriveTestStateMachine
+import com.pishkener.app.domain.drivetest.DriveTestStatus
 import com.pishkener.app.domain.drivetest.DriveTestTelemetryInput
-import com.pishkener.app.domain.mitsubishi.MitsubishiGalantEngine
+import com.pishkener.app.domain.ai.AiObdCommandAgent
+import com.pishkener.app.domain.ai.PendingAiObdCommand
 import com.pishkener.app.domain.obd.Elm327Engine
-import com.pishkener.app.domain.obd.K03RatObdLibraryEngine
-import com.pishkener.app.domain.obd.K03RatSupportResult
 import com.pishkener.app.domain.obd.ObdProtocol
+import com.pishkener.app.domain.obd.StandardObdSupportResult
+import com.pishkener.app.domain.obd.TorqueStandardObdCatalog
+import kotlinx.coroutines.CompletableDeferred
 import com.pishkener.app.domain.pid.DtcDatabase
 import com.pishkener.app.domain.pid.PidEquationParser
 import com.pishkener.app.domain.pid.StandardPids
@@ -64,6 +72,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.text.SimpleDateFormat
@@ -103,11 +112,16 @@ class PishkenerRepository(private val context: Context) {
     private val _availableCarLogs = MutableStateFlow<List<CarLogSummary>>(emptyList())
     val availableCarLogs: StateFlow<List<CarLogSummary>> = _availableCarLogs.asStateFlow()
 
-    private val _k03RatSupportStatus = MutableStateFlow<K03RatSupportResult?>(null)
-    val k03RatSupportStatus: StateFlow<K03RatSupportResult?> = _k03RatSupportStatus.asStateFlow()
+    private val _standardObdSupportStatus = MutableStateFlow<StandardObdSupportResult?>(null)
+    val standardObdSupportStatus: StateFlow<StandardObdSupportResult?> = _standardObdSupportStatus.asStateFlow()
+
+    private val _pendingAiObdCommand = MutableStateFlow<PendingAiObdCommand?>(null)
+    val pendingAiObdCommand: StateFlow<PendingAiObdCommand?> = _pendingAiObdCommand.asStateFlow()
+    private var obdApprovalDeferred: CompletableDeferred<Boolean>? = null
 
     // AI & Chat services
     val geminiService = GeminiAiService()
+    private val aiObdCommandAgent by lazy { AiObdCommandAgent(geminiService) }
     val chatAssistant = MechanicChatAssistant(
         liveSensorProvider = { pid -> _liveSensors.value[pid] },
         allSensorsProvider = { _liveSensors.value },
@@ -131,33 +145,34 @@ class PishkenerRepository(private val context: Context) {
     val vehicleProfileGenerator: VehicleProfileAiGenerator = VehicleProfileAiGenerator(geminiService, db)
     val allVehicles: Flow<List<VehicleEntity>> = db.vehicleDao().getAllVehicles()
 
-    // Drive Test state machine
-    val driveTestMachine: DriveTestStateMachine = DriveTestStateMachine(
-        onStepAutoChecked = { _, _ -> },
-        onTestFinished = { session, steps ->
-            scope.launch {
-                val v = _activeVehicle.value ?: db.vehicleDao().getDefaultVehicle()
-                val vId = v?.id ?: 1L
-                val scanSession = ScanSessionEntity(
-                    vehicleId = vId,
-                    startTimeMs = session.startTimeMs,
-                    endTimeMs = session.endTimeMs ?: System.currentTimeMillis(),
-                    sessionType = SessionType.DRIVE_TEST,
-                    adapterName = if (currentTransport.isConnected) elmEngine.detectedAdapterVersion else "OBD-II Adapter (Offline/Bench)",
-                    protocolUsed = v?.preferredProtocol ?: elmEngine.currentProtocol.description
-                )
-                val sId = db.scanSessionDao().insertSession(scanSession)
-                _activeSession.value = scanSession.copy(id = sId)
+    // Drive Test state machine - every change is mirrored into SQLite so the test survives restarts
+    private val persistDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val driveJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-                val testSessionId = db.driveTestDao().insertDriveTestSession(
-                    session.copy(sessionId = sId, vehicleId = vId)
-                )
-                val mappedSteps = steps.map { it.copy(testSessionId = testSessionId) }
-                db.driveTestDao().insertSteps(mappedSteps)
-                refreshAvailableCarLogs()
+    private val _driveTestSaveError = MutableStateFlow<String?>(null)
+    /** Non-null when the finished drive test could not be written to the log history. */
+    val driveTestSaveError: StateFlow<String?> = _driveTestSaveError.asStateFlow()
+
+    val driveTestMachine: DriveTestStateMachine = DriveTestStateMachine(
+        onPersist = { snapshot ->
+            scope.launch(persistDispatcher) {
+                runCatching {
+                    db.driveTestProgressDao().upsert(
+                        DriveTestProgressEntity(snapshotJson = driveJson.encodeToString(snapshot))
+                    )
+                }
             }
+        },
+        onClearPersisted = {
+            scope.launch(persistDispatcher) { runCatching { db.driveTestProgressDao().clear() } }
+        },
+        onTestFinished = { session, steps ->
+            scope.launch { saveDriveTestLog(session, steps) }
         }
     )
+
+    val driveTestState: StateFlow<DriveTestState>
+        get() = driveTestMachine.state
 
     // Telemetry buffered ingestion queue
     private val telemetryQueue = ConcurrentLinkedQueue<TelemetryPointEntity>()
@@ -185,12 +200,44 @@ class PishkenerRepository(private val context: Context) {
         chatAssistant.enableGoogleSearch = preferences.googleSearchEnabled.value
         chatAssistant.enableLiveTools = preferences.liveToolsEnabled.value
 
+        chatAssistant.onMessagePersist = { role, text ->
+            scope.launch {
+                runCatching {
+                    val sId = _activeSession.value?.id
+                    db.aiChatDao().insertMessage(
+                        AIChatMessageEntity(
+                            conversationId = "general",
+                            sessionId = sId,
+                            role = role,
+                            messageText = text,
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
+
         // Load default vehicle profile (without running automatic library check)
         scope.launch {
             VehicleDatabaseSeeder.seedDefaults(db)
             val defaultVehicle = db.vehicleDao().getDefaultVehicle()
             _activeVehicle.value = defaultVehicle
+            restoreDriveTestProgress()
             refreshAvailableCarLogs()
+
+            // Restore persistent AI conversation history from SQLite
+            runCatching {
+                val savedChat = db.aiChatDao().getAllMessagesSync()
+                if (savedChat.isNotEmpty()) {
+                    chatAssistant.restoreHistory(savedChat.map { entity ->
+                        ChatMessage(
+                            role = entity.role,
+                            text = entity.messageText,
+                            timestampMs = entity.timestampMs
+                        )
+                    })
+                }
+            }
 
             // Start telemetry background batch flusher (every 2000 ms)
             startTelemetryFlushLoop()
@@ -214,6 +261,7 @@ class PishkenerRepository(private val context: Context) {
     fun setTransport(type: TransportType, param: String = "") {
         preferences.saveTransportType(type)
         if (param.isNotBlank()) preferences.saveDeviceAddress(param)
+        driveTestMachine.pauseTest("Adapter type changed")
         scope.launch {
             stopPolling()
             currentTransport.disconnect()
@@ -233,13 +281,7 @@ class PishkenerRepository(private val context: Context) {
         val res = currentTransport.connect(addressToUse)
         if (res.isSuccess) {
             val vehicle = _activeVehicle.value
-            val targetProtocol = when {
-                vehicle?.preferredProtocol?.contains("CAN", ignoreCase = true) == true -> ObdProtocol.ISO_15765_4_CAN_11_500
-                vehicle?.preferredProtocol?.contains("KWP", ignoreCase = true) == true -> ObdProtocol.ISO_14230_4_KWP_5BAUD
-                vehicle?.preferredProtocol?.contains("J1850", ignoreCase = true) == true -> ObdProtocol.SAE_J1850_VPW
-                vehicle?.preferredProtocol?.contains("AUTO", ignoreCase = true) == true -> ObdProtocol.AUTO
-                else -> ObdProtocol.MITSUBISHI_MUT2
-            }
+            val targetProtocol = resolveObdProtocol(vehicle?.preferredProtocol)
             val targetHeader = if (vehicle?.targetHeader.isNullOrBlank() || vehicle?.targetHeader == "AUTO") null else vehicle?.targetHeader
             val initRes = elmEngine.initializeAdapter(
                 targetProtocol = targetProtocol,
@@ -249,9 +291,10 @@ class PishkenerRepository(private val context: Context) {
                 // Execute vehicle-specific custom AT init commands if defined
                 vehicle?.customInitCommands?.lines()?.forEach { line ->
                     val trimmed = line.trim()
-                    if (trimmed.isNotBlank()) {
-                        elmEngine.sendCommandRaw(trimmed, 1000)
-                    }
+                    if (trimmed.isBlank()) return@forEach
+                    if (trimmed.contains("686AF1", ignoreCase = true)) return@forEach
+                    if (trimmed.startsWith("AT Z", ignoreCase = true)) return@forEach
+                    elmEngine.sendCommandRaw(trimmed, 1000)
                 }
 
                 val voltage = elmEngine.readBatteryVoltage()
@@ -264,7 +307,15 @@ class PishkenerRepository(private val context: Context) {
                     batteryVoltage = voltage,
                     isEcuResponding = true
                 )
-                startNewSession()
+                val dt = driveTestMachine.state.value
+                val resumeSession = if (dt.isInProgress && dt.scanSessionId > 0) {
+                    db.scanSessionDao().getSessionById(dt.scanSessionId)
+                } else null
+                if (resumeSession != null) {
+                    _activeSession.value = resumeSession
+                } else {
+                    startNewSession()
+                }
                 startPolling()
             } else {
                 _connectionHealth.value = _connectionHealth.value.copy(
@@ -283,11 +334,13 @@ class PishkenerRepository(private val context: Context) {
     }
 
     suspend fun disconnect() {
+        driveTestMachine.pauseTest("OBD adapter disconnected")
         stopPolling()
         currentTransport.disconnect()
         _connectionHealth.value = ObdConnectionHealth()
+        _liveSensors.value = emptyMap()
         _activeSession.value?.let { s ->
-            db.scanSessionDao().updateSession(s.copy(endTimeMs = System.currentTimeMillis()))
+            if (s.id > 0) db.scanSessionDao().updateSession(s.copy(endTimeMs = System.currentTimeMillis()))
         }
     }
 
@@ -322,15 +375,17 @@ class PishkenerRepository(private val context: Context) {
             val dbCommands = db.vehicleCommandDao().getCommandsByCategorySync(vId, CommandCategory.LIVE_PID)
             val pidsToPoll: List<PidDefinition> = if (dbCommands.isNotEmpty()) {
                 dbCommands.filter { it.isSupported }.map { cmd ->
+                    val pidHex = (cmd.pid ?: cmd.commandHex.takeLast(2)).uppercase()
+                    val standard = StandardPids.findByPid(pidHex)
                     PidDefinition(
                         mode = cmd.mode ?: "01",
-                        pid = cmd.pid ?: cmd.commandHex.takeLast(2),
+                        pid = pidHex,
                         name = cmd.name,
-                        shortLabel = cmd.name,
-                        equation = cmd.equation ?: "A",
-                        min = cmd.minValue ?: 0f,
-                        max = cmd.maxValue ?: 100f,
-                        unit = cmd.unit ?: "",
+                        shortLabel = standard?.shortLabel ?: cmd.name,
+                        equation = cmd.equation ?: standard?.equation ?: "A",
+                        min = cmd.minValue ?: standard?.min ?: 0f,
+                        max = cmd.maxValue ?: standard?.max ?: 100f,
+                        unit = cmd.unit ?: standard?.unit ?: "",
                         description = cmd.description,
                         isCustom = !cmd.isGeneral
                     )
@@ -402,13 +457,7 @@ class PishkenerRepository(private val context: Context) {
                         ltftB1 = currentSnapshot[StandardPids.LTFT_B1.pid]?.value,
                         o2VoltageFront = currentSnapshot[StandardPids.O2_VOLT_FRONT.pid]?.value,
                         batteryVoltage = currentSnapshot[StandardPids.BATTERY_VOLTAGE.pid]?.value ?: 0f,
-                        customPidsJson = Json.encodeToString(
-                            mapOf(
-                                "KnockSum" to (currentSnapshot[MitsubishiGalantEngine.MUT_KNOCK_SUM.pid]?.value ?: 0f),
-                                "KarmanMafHz" to (currentSnapshot[MitsubishiGalantEngine.MUT_KARMAN_MAF.pid]?.value ?: 0f),
-                                "ATFTemp" to (currentSnapshot[MitsubishiGalantEngine.MUT_ATF_TEMP.pid]?.value ?: 0f)
-                            )
-                        )
+                        customPidsJson = Json.encodeToString(emptyMap<String, Float>())
                     )
                     telemetryQueue.add(point)
                 }
@@ -429,11 +478,11 @@ class PishkenerRepository(private val context: Context) {
                         o2FrontVolt = currentSnapshot[StandardPids.O2_VOLT_FRONT.pid]?.value ?: 0f,
                         o2RearVolt = currentSnapshot[StandardPids.O2_VOLT_REAR.pid]?.value ?: 0f,
                         batteryVolt = currentSnapshot[StandardPids.BATTERY_VOLTAGE.pid]?.value ?: 0f,
-                        knockSum = (currentSnapshot[MitsubishiGalantEngine.MUT_KNOCK_SUM.pid]?.value ?: 0f).toInt(),
-                        karmanMafHz = currentSnapshot[MitsubishiGalantEngine.MUT_KARMAN_MAF.pid]?.value ?: 0f,
-                        ipwMs = currentSnapshot[MitsubishiGalantEngine.MUT_IPW.pid]?.value ?: 0f,
-                        iacSteps = (currentSnapshot[MitsubishiGalantEngine.MUT_ISC_STEPS.pid]?.value ?: 0f).toInt(),
-                        activeGear = (currentSnapshot[MitsubishiGalantEngine.MUT_ACTIVE_GEAR.pid]?.value ?: 0f).toInt()
+                        knockSum = 0,
+                        karmanMafHz = 0f,
+                        ipwMs = 0f,
+                        iacSteps = 0,
+                        activeGear = 0
                     )
                     driveTestMachine.onTickSecond(telemetryInput)
                 }
@@ -457,6 +506,12 @@ class PishkenerRepository(private val context: Context) {
                 }
 
                 delay(50) // High-rate refresh loop
+            }
+
+            // Loop ended because the link dropped (not because polling was restarted/cancelled)
+            if (isActive && !currentTransport.isConnected) {
+                _liveSensors.value = emptyMap()
+                driveTestMachine.pauseTest("Connection to the OBD adapter was lost")
             }
         }
     }
@@ -518,6 +573,13 @@ class PishkenerRepository(private val context: Context) {
         chatAssistant.setProviderModel(provider, modelId)
     }
 
+    suspend fun clearAiChatHistory() = withContext(Dispatchers.IO) {
+        chatAssistant.clearHistory()
+        runCatching {
+            db.aiChatDao().clearAllMessages()
+        }
+    }
+
     /** Live models fetched from each provider's API (cached in preferences). */
     val fetchedModels get() = preferences.fetchedModels
 
@@ -562,6 +624,7 @@ class PishkenerRepository(private val context: Context) {
 
     // Diagnostics & DTC scanning
     suspend fun scanDiagnosticTroubleCodes(): List<DTCRecordEntity> = withContext(Dispatchers.IO) {
+        if (!currentTransport.isConnected || driveTestMachine.state.value.isInProgress) return@withContext emptyList()
         val sId = startNewSession(SessionType.QUICK_SCAN)
         val detected = mutableListOf<DTCRecordEntity>()
 
@@ -625,7 +688,7 @@ class PishkenerRepository(private val context: Context) {
     ) {
         val bytes = elmEngine.parseHexBytes(response)
         if (bytes.size >= 2) {
-            val payload = bytes.drop(1) // Drop mode echo
+            val payload = bytes.drop(1) // Drop mode echo (43/47/4A + count)
             for (i in 0 until payload.size - 1 step 2) {
                 val b1 = payload[i]
                 val b2 = payload[i + 1]
@@ -658,6 +721,7 @@ class PishkenerRepository(private val context: Context) {
 
     // OBD-II Generic Mode 04 DTC Clear
     suspend fun clearDiagnosticCodesGeneric(): Result<String> = withContext(Dispatchers.IO) {
+        blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
         val sId = _activeSession.value?.id ?: 1L
         val resp = elmEngine.sendCommandRaw("04", 3000).getOrNull() ?: ""
         if (resp.contains("44") || resp.contains("OK") || resp.contains("NO DATA")) {
@@ -673,35 +737,8 @@ class PishkenerRepository(private val context: Context) {
         if (res.isSuccess) Result.success(Unit) else Result.failure(res.exceptionOrNull() ?: Exception("Clear failed"))
     }
 
-    // Mitsubishi Galant 2000 ES (4G64 Melco ECU) MUT-II Commands
-    suspend fun clearGalantMut2Dtc(): Result<String> = withContext(Dispatchers.IO) {
-        val sId = _activeSession.value?.id ?: 1L
-        elmEngine.sendCommandRaw("ATSH ${MitsubishiGalantEngine.TARGET_HEADER_GALANT}", 1000)
-        val respMode14 = elmEngine.sendCommandRaw(MitsubishiGalantEngine.Commands.CLEAR_DTC_MUT2_ALL, 3000).getOrNull() ?: ""
-        val respFa = elmEngine.sendCommandRaw(MitsubishiGalantEngine.Commands.CLEAR_DTC_MUT2_ACTIVE_STORED, 3000).getOrNull() ?: ""
-        db.dtcDao().clearDtcsForSession(sId)
-        Result.success("MUT-II DTC Clear executed. Mode 14: '$respMode14' | FA: '$respFa'. All active and stored Galant trouble memory cleared.")
-    }
-
-    suspend fun resetGalantFuelTrims(): Result<String> = withContext(Dispatchers.IO) {
-        elmEngine.sendCommandRaw("ATSH ${MitsubishiGalantEngine.TARGET_HEADER_GALANT}", 1000)
-        val resp = elmEngine.sendCommandRaw(MitsubishiGalantEngine.Commands.RESET_LEARNED_FUEL_TRIMS, 3000).getOrNull() ?: ""
-        Result.success("ECU Learned Values & Fuel Trim reset sent ($resp). STFT/LTFT baseline restored. Please follow 10-minute idle relearn procedure.")
-    }
-
-    suspend fun resetGalantIacCalibration(): Result<String> = withContext(Dispatchers.IO) {
-        elmEngine.sendCommandRaw("ATSH ${MitsubishiGalantEngine.TARGET_HEADER_GALANT}", 1000)
-        val resp = elmEngine.sendCommandRaw(MitsubishiGalantEngine.Commands.RESET_IAC_STEPPER_CALIBRATION, 3000).getOrNull() ?: ""
-        Result.success("IAC Stepper Home command sent ($resp). Stepper calibrated to factory 20-30 step nominal position.")
-    }
-
-    suspend fun executeGalantActuatorTest(commandName: String, commandHex: String): Result<String> = withContext(Dispatchers.IO) {
-        elmEngine.sendCommandRaw("ATSH ${MitsubishiGalantEngine.TARGET_HEADER_GALANT}", 1000)
-        val resp = elmEngine.sendCommandRaw(commandHex, 4000).getOrNull() ?: ""
-        Result.success("Actuator test '$commandName' ($commandHex) sent. ECU response: $resp")
-    }
-
     suspend fun sendRawObdCommand(command: String): Result<String> = withContext(Dispatchers.IO) {
+        blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
         elmEngine.sendCommandRaw(command, 3000)
     }
 
@@ -710,7 +747,13 @@ class PishkenerRepository(private val context: Context) {
         val vehicle = _activeVehicle.value ?: db.vehicleDao().getDefaultVehicle()
             ?: return@withContext Result.failure(IllegalStateException("No active vehicle profile selected"))
 
-        val activeSessionId = _activeSession.value?.id
+        val attachedSessionId = chatAssistant.attachedLogs.value.firstOrNull()?.sessionId
+        val activeSessionId = _activeSession.value?.id ?: attachedSessionId
+        if (!currentTransport.isConnected && activeSessionId == null) {
+            return@withContext Result.failure(
+                IllegalStateException("Connect an OBD-II device or attach a saved car log before running AI Health Analysis.")
+            )
+        }
         val dtcs = if (activeSessionId != null) db.dtcDao().getDtcsForSessionSync(activeSessionId) else emptyList()
         val freezeFrame = if (activeSessionId != null) db.freezeFrameDao().getPrimaryFreezeFrame(activeSessionId) else null
         val driveSteps = driveTestMachine.state.value.steps
@@ -755,23 +798,20 @@ class PishkenerRepository(private val context: Context) {
 
     // Vehicle Profile Management & AI Generator
     suspend fun selectActiveVehicle(vehicleId: Long): Result<VehicleEntity> = withContext(Dispatchers.IO) {
+        if (driveTestMachine.state.value.isInProgress) {
+            return@withContext Result.failure(IllegalStateException("A drive test is in progress. Finish or reset it before switching car profiles."))
+        }
         db.vehicleDao().clearDefaultVehicle()
         db.vehicleDao().setDefaultVehicle(vehicleId)
         val selected = db.vehicleDao().getVehicleById(vehicleId)
             ?: return@withContext Result.failure(IllegalStateException("Vehicle profile not found"))
         _activeVehicle.value = selected
-        _k03RatSupportStatus.value = null
+        _standardObdSupportStatus.value = null
         preferences.saveHasConfiguredCarProfile(true)
         refreshAvailableCarLogs()
 
         if (currentTransport.isConnected) {
-            val targetProtocol = when {
-                selected.preferredProtocol?.contains("CAN", ignoreCase = true) == true -> ObdProtocol.ISO_15765_4_CAN_11_500
-                selected.preferredProtocol?.contains("KWP", ignoreCase = true) == true -> ObdProtocol.ISO_14230_4_KWP_5BAUD
-                selected.preferredProtocol?.contains("J1850", ignoreCase = true) == true -> ObdProtocol.SAE_J1850_VPW
-                selected.preferredProtocol?.contains("AUTO", ignoreCase = true) == true -> ObdProtocol.AUTO
-                else -> ObdProtocol.MITSUBISHI_MUT2
-            }
+            val targetProtocol = resolveObdProtocol(selected.preferredProtocol)
             val targetHeader = if (selected.targetHeader.isNullOrBlank() || selected.targetHeader == "AUTO") null else selected.targetHeader
             elmEngine.initializeAdapter(targetProtocol, targetHeader)
             startPolling()
@@ -799,6 +839,15 @@ class PishkenerRepository(private val context: Context) {
     fun getCommandsForActiveVehicle(): Flow<List<VehicleCommandEntity>> {
         val vId = _activeVehicle.value?.id ?: 1L
         return db.vehicleCommandDao().getCommandsForVehicle(vId)
+    }
+
+    /** AI-saved OEM commands only (no universal catalog); for Diagnostics → My Car tab. */
+    fun getOemCommandsForActiveVehicle(): Flow<List<VehicleCommandEntity>> {
+        val vId = _activeVehicle.value?.id
+        if (vId == null || vId <= 0L) {
+            return kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+        return db.vehicleCommandDao().getExecutableOemCommandsForVehicle(vId)
     }
 
     suspend fun getCommandsForActiveVehicleSync(): List<VehicleCommandEntity> = withContext(Dispatchers.IO) {
@@ -845,7 +894,7 @@ class PishkenerRepository(private val context: Context) {
     /**
      * Saves the user's real Car Profile (Make, Model, Year, Trim, Engine, Displacement, Fuel Type)
      * into the `vehicles` SQLite table and sets it as the active car profile.
-     * Universal `K03Rat/OBD-2-Kotlin-Library` commands remain in `vehicle_commands` (`isGeneral = true`)
+     * Universal Torque-style SAE J1979 commands remain in `vehicle_commands` (`isGeneral = true`)
      * as the default command set without requiring an AI API key or running an automatic check.
      */
     suspend fun saveCarProfile(
@@ -885,7 +934,7 @@ class PishkenerRepository(private val context: Context) {
                 fuelType = fuelType.ifBlank { "GASOLINE" },
                 isDefault = true,
                 notes = notes.trim().ifBlank {
-                    "Uses default K03Rat/OBD-2-Kotlin-Library standard SAE J1979 commands. Use 'Check Car Support' on the Dashboard to verify ECU support or find OEM commands online with AI."
+                    "Uses Torque Pro–aligned SAE J1979 commands. Use 'Check Car Support' on the Dashboard to verify ECU support or find OEM commands online with AI."
                 }
             )
             val savedId = if (existingVehicleId != null && existingVehicleId > 0L) {
@@ -897,7 +946,7 @@ class PishkenerRepository(private val context: Context) {
             val savedVehicle = vehicleEntity.copy(id = savedId)
 
             _activeVehicle.value = savedVehicle
-            _k03RatSupportStatus.value = null
+            _standardObdSupportStatus.value = null
             preferences.saveHasConfiguredCarProfile(true)
             refreshAvailableCarLogs()
 
@@ -908,25 +957,95 @@ class PishkenerRepository(private val context: Context) {
         }
     }
 
-    suspend fun checkK03RatLibrarySupportForCar(vehicleId: Long? = null): Result<K03RatSupportResult> = withContext(Dispatchers.IO) {
+    suspend fun checkStandardObdSupportForCar(vehicleId: Long? = null): Result<StandardObdSupportResult> = withContext(Dispatchers.IO) {
         runCatching {
             val targetId = vehicleId ?: _activeVehicle.value?.id ?: 1L
             val vehicle = db.vehicleDao().getVehicleById(targetId)
                 ?: _activeVehicle.value
                 ?: throw IllegalStateException("Vehicle profile not found")
 
-            val result = K03RatObdLibraryEngine.checkAndConfigureCarSupport(
+            val result = TorqueStandardObdCatalog.checkAndConfigureCarSupport(
                 elmEngine = elmEngine,
                 vehicle = vehicle,
                 db = db,
                 isHardwareConnected = currentTransport.isConnected
             )
-            _k03RatSupportStatus.value = result
+            _standardObdSupportStatus.value = result
             result
         }
     }
 
+    fun approvePendingAiObdCommand() {
+        obdApprovalDeferred?.complete(true)
+    }
+
+    fun rejectPendingAiObdCommand() {
+        obdApprovalDeferred?.complete(false)
+        _pendingAiObdCommand.value = null
+    }
+
+    private fun isObdAgentTaskMessage(text: String): Boolean {
+        val t = text.lowercase()
+        return listOf(
+            "dtc", "trouble code", "error code", "fault code", "clear code", "scan code",
+            "read code", "find code", "check engine", "mil", "mode 03", "mode 04", "mode 07",
+            "obd command", "elm327", "0100", "freeze frame", "read vin", "clear dtc"
+        ).any { t.contains(it) }
+    }
+
+    suspend fun sendAssistantMessage(userText: String): Result<String> = withContext(Dispatchers.IO) {
+        if (chatAssistant.enableLiveTools && isObdAgentTaskMessage(userText)) {
+            val v = _activeVehicle.value
+            val vehicleSummary = if (v != null) {
+                "${v.year} ${v.make} ${v.model} ${v.trim} (${v.engineCode})"
+            } else {
+                "No Vehicle Profile Selected"
+            }
+            aiObdCommandAgent.runTask(
+                userGoal = userText,
+                vehicleSummary = vehicleSummary,
+                isTransportConnected = currentTransport.isConnected,
+                connectionState = connectionState.value,
+                elmEngine = elmEngine,
+                sendRawCommand = { cmd -> sendRawObdCommand(cmd) },
+                onAssistantStatus = { status ->
+                    val msg = ChatMessage(MessageRole.ASSISTANT, status)
+                    chatAssistant.appendAssistantMessage(msg)
+                    chatAssistant.onMessagePersist?.invoke(MessageRole.ASSISTANT, status)
+                },
+                requestCommandApproval = { pending ->
+                    _pendingAiObdCommand.value = pending
+                    obdApprovalDeferred = CompletableDeferred()
+                    val approved = obdApprovalDeferred!!.await()
+                    _pendingAiObdCommand.value = null
+                    obdApprovalDeferred = null
+                    approved
+                }
+            )
+        }
+        chatAssistant.sendMessage(userText)
+    }
+
+    private fun resolveObdProtocol(preferredProtocol: String?): ObdProtocol {
+        val proto = preferredProtocol.orEmpty()
+        return when {
+            proto.contains("CAN", ignoreCase = true) && proto.contains("29", ignoreCase = true) ->
+                ObdProtocol.ISO_15765_4_CAN_29_500
+            proto.contains("CAN", ignoreCase = true) && proto.contains("250", ignoreCase = true) ->
+                ObdProtocol.ISO_15765_4_CAN_11_250
+            proto.contains("CAN", ignoreCase = true) -> ObdProtocol.ISO_15765_4_CAN_11_500
+            proto.contains("KWP", ignoreCase = true) && proto.contains("fast", ignoreCase = true) ->
+                ObdProtocol.ISO_14230_4_KWP_FAST
+            proto.contains("KWP", ignoreCase = true) -> ObdProtocol.ISO_14230_4_KWP_5BAUD
+            proto.contains("9141", ignoreCase = true) -> ObdProtocol.ISO_9141_2
+            proto.contains("VPW", ignoreCase = true) -> ObdProtocol.SAE_J1850_VPW
+            proto.contains("PWM", ignoreCase = true) -> ObdProtocol.SAE_J1850_PWM
+            else -> ObdProtocol.AUTO
+        }
+    }
+
     suspend fun executeVehicleResetCommand(command: VehicleCommandEntity): Result<String> = withContext(Dispatchers.IO) {
+        blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
         if (!command.isSupported || command.commandHex.isBlank()) {
             return@withContext Result.failure(IllegalStateException(command.description.ifBlank { "Command not supported on this vehicle." }))
         }
@@ -941,6 +1060,7 @@ class PishkenerRepository(private val context: Context) {
     }
 
     suspend fun executeVehicleActuatorCommand(command: VehicleCommandEntity): Result<String> = withContext(Dispatchers.IO) {
+        blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
         if (!command.isSupported || command.commandHex.isBlank()) {
             return@withContext Result.failure(IllegalStateException(command.description.ifBlank { "Actuator not supported on this vehicle." }))
         }
@@ -958,7 +1078,10 @@ class PishkenerRepository(private val context: Context) {
     suspend fun saveCurrentDiagnosticSnapshotLog(): CarLogSummary? = withContext(Dispatchers.IO) {
         val vehicle = _activeVehicle.value ?: db.vehicleDao().getDefaultVehicle() ?: return@withContext null
         val dtState = driveTestMachine.state.value
-        val hasDriveTestProgress = dtState.isRunning || dtState.isFinished || dtState.steps.any { it.isAutoChecked || it.anomalyDetected }
+        val hasDriveTestProgress = !dtState.isIdle && !dtState.logSaved && dtState.steps.any { it.isAutoChecked || it.anomalyDetected }
+        if (!currentTransport.isConnected && !hasDriveTestProgress) {
+            return@withContext null
+        }
         val sessionType = if (hasDriveTestProgress) SessionType.DRIVE_TEST else SessionType.LIVE_MONITOR
 
         val session = ScanSessionEntity(
@@ -1015,6 +1138,128 @@ class PishkenerRepository(private val context: Context) {
         logs.firstOrNull { it.sessionId == sId }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Drive test control (all state is persisted to SQLite by the state machine)
+    // ---------------------------------------------------------------------------------------------
+
+    /** Reason a live ECU action must not run right now, or null when it is allowed. */
+    fun blockedReason(): String? = when {
+        !currentTransport.isConnected -> "Connect your OBD-II adapter first."
+        driveTestMachine.state.value.isInProgress -> "A drive test is in progress. Pause and finish it before sending ECU commands."
+        else -> null
+    }
+
+    private suspend fun restoreDriveTestProgress() {
+        val row = runCatching { db.driveTestProgressDao().get() }.getOrNull() ?: return
+        val snapshot = runCatching { driveJson.decodeFromString<DriveTestSnapshot>(row.snapshotJson) }.getOrNull()
+        if (snapshot == null) {
+            db.driveTestProgressDao().clear()
+            return
+        }
+        driveTestMachine.restore(snapshot)
+        val restored = driveTestMachine.state.value
+        // The drive test log is written automatically if the app died right after the last step
+        if (restored.isFinished && !restored.logSaved) driveTestMachine.retrySave()
+    }
+
+    suspend fun startDriveTest(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!currentTransport.isConnected) {
+            return@withContext Result.failure(IllegalStateException("Connect your OBD-II adapter before starting the drive test."))
+        }
+        if (driveTestMachine.state.value.isInProgress) {
+            return@withContext Result.failure(IllegalStateException("A drive test is already in progress."))
+        }
+        val vehicle = _activeVehicle.value ?: db.vehicleDao().getDefaultVehicle()
+            ?: return@withContext Result.failure(IllegalStateException("Select a car profile first."))
+        _driveTestSaveError.value = null
+        val sessionId = startNewSession(SessionType.DRIVE_TEST)
+        if (sessionId <= 0L) {
+            return@withContext Result.failure(IllegalStateException("Could not create a log session."))
+        }
+        driveTestMachine.startTest(sessionId, vehicle.id)
+        Result.success(Unit)
+    }
+
+    suspend fun resumeDriveTest(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!currentTransport.isConnected) {
+            return@withContext Result.failure(IllegalStateException("Reconnect your OBD-II adapter to resume the drive test."))
+        }
+        val state = driveTestMachine.state.value
+        if (state.scanSessionId > 0 && _activeSession.value?.id != state.scanSessionId) {
+            val existing = db.scanSessionDao().getSessionById(state.scanSessionId)
+            if (existing != null) {
+                _activeSession.value = existing
+            } else {
+                driveTestMachine.attachScanSession(startNewSession(SessionType.DRIVE_TEST))
+            }
+        }
+        driveTestMachine.resumeTest()
+        Result.success(Unit)
+    }
+
+    fun pauseDriveTest() = driveTestMachine.pauseTest()
+
+    fun finishDriveTestEarly() {
+        _driveTestSaveError.value = null
+        driveTestMachine.finishEarly()
+    }
+
+    fun retrySaveDriveTest() {
+        _driveTestSaveError.value = null
+        driveTestMachine.retrySave()
+    }
+
+    /** User-initiated reset. An unsaved test also drops its half-recorded log session. */
+    suspend fun resetDriveTest() = withContext(Dispatchers.IO) {
+        val state = driveTestMachine.state.value
+        driveTestMachine.resetTest()
+        _driveTestSaveError.value = null
+        if (!state.logSaved && state.scanSessionId > 0) {
+            db.scanSessionDao().deleteSession(state.scanSessionId)
+            if (_activeSession.value?.id == state.scanSessionId) {
+                _activeSession.value = null
+                if (currentTransport.isConnected) startNewSession()
+            }
+            refreshAvailableCarLogs()
+        }
+    }
+
+    private suspend fun saveDriveTestLog(session: DriveTestSessionEntity, steps: List<DriveTestStepEntity>) {
+        runCatching {
+            val vehicle = _activeVehicle.value ?: db.vehicleDao().getDefaultVehicle()
+            val vehicleId = session.vehicleId.takeIf { it > 0 } ?: vehicle?.id
+                ?: throw IllegalStateException("No car profile available for this log.")
+            db.withTransaction {
+                val now = System.currentTimeMillis()
+                var scanSessionId = session.sessionId
+                val existing = if (scanSessionId > 0) db.scanSessionDao().getSessionById(scanSessionId) else null
+                if (existing != null) {
+                    db.scanSessionDao().updateSession(existing.copy(sessionType = SessionType.DRIVE_TEST, endTimeMs = now))
+                } else {
+                    scanSessionId = db.scanSessionDao().insertSession(
+                        ScanSessionEntity(
+                            vehicleId = vehicleId,
+                            startTimeMs = session.startTimeMs,
+                            endTimeMs = now,
+                            sessionType = SessionType.DRIVE_TEST,
+                            adapterName = if (currentTransport.isConnected) elmEngine.detectedAdapterVersion else "OBD-II Adapter (Offline/Bench)",
+                            protocolUsed = vehicle?.preferredProtocol ?: elmEngine.currentProtocol.description
+                        )
+                    )
+                }
+                db.driveTestDao().deleteDriveTestForSession(scanSessionId)
+                val testSessionId = db.driveTestDao().insertDriveTestSession(
+                    session.copy(id = 0, sessionId = scanSessionId, vehicleId = vehicleId)
+                )
+                db.driveTestDao().insertSteps(steps.map { it.copy(id = 0, testSessionId = testSessionId) })
+            }
+            driveTestMachine.markLogSaved()
+            refreshAvailableCarLogs()
+        }.onFailure { e ->
+            _driveTestSaveError.value = e.message ?: "Could not save the drive test log."
+        }
+    }
+
     suspend fun deleteCarLog(sessionId: Long) = withContext(Dispatchers.IO) {
         db.scanSessionDao().deleteSession(sessionId)
         chatAssistant.removeAttachedLog(sessionId)
@@ -1022,7 +1267,8 @@ class PishkenerRepository(private val context: Context) {
     }
 
     suspend fun refreshAvailableCarLogs(): List<CarLogSummary> = withContext(Dispatchers.IO) {
-        val sessions = db.scanSessionDao().getAllSessionsSync()
+        val inProgressSessionId = driveTestMachine.state.value.let { if (it.isInProgress) it.scanSessionId else 0L }
+        val sessions = db.scanSessionDao().getAllSessionsSync().filterNot { it.id == inProgressSessionId }
         val vehiclesMap = db.vehicleDao().getAllVehiclesSync().associateBy { it.id }
         val dateFormat = SimpleDateFormat("MMM dd, yyyy • hh:mm:ss a", Locale.US)
 
@@ -1144,4 +1390,45 @@ class PishkenerRepository(private val context: Context) {
         _availableCarLogs.value = summaries
         summaries
     }
+
+    /** Every telemetry sample of a session, oldest first (used for CSV export). */
+    suspend fun getAllTelemetry(sessionId: Long): List<TelemetryPointEntity> = withContext(Dispatchers.IO) {
+        db.telemetryDao().getAllPointsSync(sessionId)
+    }
+
+    suspend fun getFullLogDetails(sessionId: Long): LogFullDetails? = withContext(Dispatchers.IO) {
+        val session = db.scanSessionDao().getSessionById(sessionId) ?: return@withContext null
+        val vehicle = db.vehicleDao().getVehicleById(session.vehicleId)
+            ?: _activeVehicle.value
+            ?: db.vehicleDao().getDefaultVehicle()
+        val summaries = refreshAvailableCarLogs()
+        val summary = summaries.firstOrNull { it.sessionId == sessionId } ?: return@withContext null
+        val dtcs = db.dtcDao().getDtcsForSessionSync(sessionId)
+        val freezeFrame = db.freezeFrameDao().getPrimaryFreezeFrame(sessionId)
+        val driveTest = db.driveTestDao().getDriveTestSessionSync(sessionId)
+        val driveSteps = if (driveTest != null) db.driveTestDao().getStepsForDriveTestSync(driveTest.id) else emptyList()
+        val points = db.telemetryDao().getRecentPoints(sessionId, 50)
+
+        LogFullDetails(
+            session = session,
+            vehicle = vehicle,
+            summary = summary,
+            dtcs = dtcs,
+            freezeFrame = freezeFrame,
+            driveTest = driveTest,
+            driveSteps = driveSteps,
+            telemetryPoints = points
+        )
+    }
 }
+
+data class LogFullDetails(
+    val session: ScanSessionEntity,
+    val vehicle: VehicleEntity?,
+    val summary: CarLogSummary,
+    val dtcs: List<DTCRecordEntity>,
+    val freezeFrame: FreezeFrameEntity?,
+    val driveTest: DriveTestSessionEntity?,
+    val driveSteps: List<DriveTestStepEntity>,
+    val telemetryPoints: List<TelemetryPointEntity>
+)

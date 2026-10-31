@@ -8,6 +8,7 @@ import androidx.room.Update
 import com.pishkener.app.core.database.entity.AIChatMessageEntity
 import com.pishkener.app.core.database.entity.AIReportEntity
 import com.pishkener.app.core.database.entity.DTCRecordEntity
+import com.pishkener.app.core.database.entity.DriveTestProgressEntity
 import com.pishkener.app.core.database.entity.DriveTestSessionEntity
 import com.pishkener.app.core.database.entity.DriveTestStepEntity
 import com.pishkener.app.core.database.entity.FreezeFrameEntity
@@ -56,6 +57,30 @@ interface VehicleCommandDao {
 
     @Query("SELECT * FROM vehicle_commands WHERE vehicleId = :vehicleId OR isGeneral = 1 ORDER BY category ASC, id ASC")
     suspend fun getCommandsForVehicleSync(vehicleId: Long): List<VehicleCommandEntity>
+
+    @Query(
+        """
+        SELECT * FROM vehicle_commands
+        WHERE vehicleId = :vehicleId
+          AND isGeneral = 0
+          AND isSupported = 1
+          AND TRIM(commandHex) != ''
+        ORDER BY category ASC, id ASC
+        """
+    )
+    fun getExecutableOemCommandsForVehicle(vehicleId: Long): Flow<List<VehicleCommandEntity>>
+
+    @Query(
+        """
+        SELECT * FROM vehicle_commands
+        WHERE vehicleId = :vehicleId
+          AND isGeneral = 0
+          AND isSupported = 1
+          AND TRIM(commandHex) != ''
+        ORDER BY category ASC, id ASC
+        """
+    )
+    suspend fun getExecutableOemCommandsForVehicleSync(vehicleId: Long): List<VehicleCommandEntity>
 
     @Query("SELECT * FROM vehicle_commands WHERE (vehicleId = :vehicleId OR isGeneral = 1) AND category = :category AND isSupported = 1 ORDER BY id ASC")
     fun getCommandsByCategory(vehicleId: Long, category: CommandCategory): Flow<List<VehicleCommandEntity>>
@@ -156,6 +181,9 @@ interface DriveTestDao {
     @Update
     suspend fun updateDriveTestSession(testSession: DriveTestSessionEntity)
 
+    @Query("DELETE FROM drive_test_sessions WHERE sessionId = :sessionId")
+    suspend fun deleteDriveTestForSession(sessionId: Long)
+
     @Query("UPDATE drive_test_sessions SET vehicleId = :newVehicleId WHERE vehicleId = :oldVehicleId")
     suspend fun reassignDriveTestsToVehicle(oldVehicleId: Long, newVehicleId: Long)
 
@@ -179,6 +207,9 @@ interface TelemetryDao {
 
     @Query("SELECT * FROM telemetry_points WHERE sessionId = :sessionId ORDER BY timestampMs DESC LIMIT :limit")
     suspend fun getRecentPoints(sessionId: Long, limit: Int): List<TelemetryPointEntity>
+
+    @Query("SELECT * FROM telemetry_points WHERE sessionId = :sessionId ORDER BY timestampMs ASC")
+    suspend fun getAllPointsSync(sessionId: Long): List<TelemetryPointEntity>
 
     @Query("SELECT COUNT(*) FROM telemetry_points WHERE sessionId = :sessionId")
     suspend fun getTelemetryCountForSession(sessionId: Long): Int
@@ -213,6 +244,33 @@ interface AiChatDao {
     @Query("SELECT * FROM ai_chat_messages WHERE sessionId = :sessionId ORDER BY timestampMs ASC")
     suspend fun getMessagesForSessionSync(sessionId: Long): List<AIChatMessageEntity>
 
+    @Query("SELECT * FROM ai_chat_messages WHERE conversationId = :conversationId ORDER BY timestampMs ASC")
+    fun getMessagesForConversation(conversationId: String = "general"): Flow<List<AIChatMessageEntity>>
+
+    @Query("SELECT * FROM ai_chat_messages WHERE conversationId = :conversationId ORDER BY timestampMs ASC")
+    suspend fun getMessagesForConversationSync(conversationId: String = "general"): List<AIChatMessageEntity>
+
+    @Query("SELECT * FROM ai_chat_messages ORDER BY timestampMs ASC")
+    suspend fun getAllMessagesSync(): List<AIChatMessageEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: AIChatMessageEntity): Long
+
+    @Query("DELETE FROM ai_chat_messages WHERE conversationId = :conversationId")
+    suspend fun clearConversation(conversationId: String = "general")
+
+    @Query("DELETE FROM ai_chat_messages")
+    suspend fun clearAllMessages()
+}
+
+@Dao
+interface DriveTestProgressDao {
+    @Query("SELECT * FROM drive_test_progress WHERE id = 1")
+    suspend fun get(): DriveTestProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(progress: DriveTestProgressEntity)
+
+    @Query("DELETE FROM drive_test_progress")
+    suspend fun clear()
 }

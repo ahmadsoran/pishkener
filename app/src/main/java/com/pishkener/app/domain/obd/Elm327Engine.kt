@@ -15,18 +15,19 @@ class Elm327Engine(
         private set
 
     suspend fun initializeAdapter(
-        targetProtocol: ObdProtocol = ObdProtocol.MITSUBISHI_MUT2,
-        customHeader: String? = "686AF1"
+        targetProtocol: ObdProtocol = ObdProtocol.AUTO,
+        customHeader: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             // 1. Reset ELM327
             val zResp = sendCommandRaw("ATZ").getOrThrow()
             detectedAdapterVersion = if (zResp.isNotBlank()) zResp.lines().first() else "ELM327"
 
-            // 2. Fast handshake optimization
+            // 2. Torque Pro fast handshake (see car_commands/elm327_at_commands.csv)
             sendCommandRaw("ATE0").getOrThrow() // Echo Off
             sendCommandRaw("ATL0").getOrThrow() // Linefeeds Off
             sendCommandRaw("ATS0").getOrThrow() // Spaces Off
+            sendCommandRaw("ATH0").getOrThrow() // Headers Off (standard Mode 01)
             sendCommandRaw("ATAT2").getOrThrow() // Adaptive Timing (Aggressive)
             sendCommandRaw("ATST19").getOrThrow() // Timeout ~100ms
 

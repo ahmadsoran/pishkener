@@ -77,6 +77,8 @@ import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.pid.DtcDatabase
 import com.pishkener.app.ui.components.ObdCommandConfirmDialog
 import com.pishkener.app.ui.components.isReadOnlyObdCommand
+import com.pishkener.app.core.model.ObdConnectionState
+import com.pishkener.app.ui.components.ConnectionRequiredNotice
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.VehicleProfileDialog
 import com.pishkener.app.ui.theme.AutomotiveBlueDark
@@ -101,7 +103,12 @@ fun DiagnosticsScreen(repository: PishkenerRepository) {
     var selectedTabIndex by remember { mutableIntStateOf(0) }
 
     val activeVehicle by repository.activeVehicle.collectAsState()
-    val vehicleCommands by repository.getCommandsForActiveVehicle().collectAsState(initial = emptyList())
+    val connectionState by repository.connectionState.collectAsState()
+    val driveTest by repository.driveTestMachine.state.collectAsState()
+    val isConnected = connectionState is ObdConnectionState.Connected
+    // Live ECU actions need a link and must never interleave with a running drive test
+    val actionsEnabled = isConnected && !driveTest.isInProgress
+    val vehicleCommands by repository.getOemCommandsForActiveVehicle().collectAsState(initial = emptyList())
 
     val vehicleTabTitle = activeVehicle?.let { "${it.make} ${it.model}" } ?: "Vehicle Controls"
     val tabs = listOf("DTC Codes", vehicleTabTitle, "OBD Write / Terminal")
@@ -293,6 +300,30 @@ fun DiagnosticsScreen(repository: PishkenerRepository) {
             }
         }
 
+        if (!isConnected) {
+            ConnectionRequiredNotice(
+                isConnecting = connectionState is ObdConnectionState.Connecting,
+                onConnect = { scope.launch { repository.connect() } },
+                message = "Not connected — scanning, clearing and ECU commands are disabled.",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        } else if (driveTest.isInProgress) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(WarningAmberDark.copy(alpha = 0.12f))
+                    .padding(12.dp)
+            ) {
+                Text(
+                    text = "A drive test is in progress. ECU commands are disabled until you finish or reset it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+
         // Action Feedback Banner
         actionFeedbackMessage?.let { msg ->
             Box(
@@ -325,6 +356,7 @@ fun DiagnosticsScreen(repository: PishkenerRepository) {
         when (selectedTabIndex) {
             0 -> {
                 DtcTabContent(
+                    actionsEnabled = actionsEnabled,
                     isScanning = isScanning,
                     scanCompleted = scanCompleted,
                     detectedDtcs = detectedDtcs,
@@ -348,6 +380,8 @@ fun DiagnosticsScreen(repository: PishkenerRepository) {
                 VehicleControlsTabContent(
                     vehicle = activeVehicle,
                     commands = vehicleCommands,
+                    actionsEnabled = actionsEnabled,
+                    profileSwitchEnabled = !driveTest.isInProgress,
                     isExecuting = isExecutingCmd,
                     executingName = executingCmdName,
                     onSwitchProfile = { showProfileDialog = true },
@@ -357,6 +391,7 @@ fun DiagnosticsScreen(repository: PishkenerRepository) {
 
             2 -> {
                 ObdWriteTerminalTabContent(
+                    actionsEnabled = actionsEnabled,
                     inputText = rawInputText,
                     onInputTextChange = { rawInputText = it },
                     isSending = isSendingRaw,
@@ -374,6 +409,7 @@ fun DiagnosticsScreen(repository: PishkenerRepository) {
 
 @Composable
 fun DtcTabContent(
+    actionsEnabled: Boolean,
     isScanning: Boolean,
     scanCompleted: Boolean,
     detectedDtcs: List<DTCRecordEntity>,
@@ -408,7 +444,7 @@ fun DtcTabContent(
                 Button(
                     modifier = Modifier.weight(1f),
                     onClick = onScan,
-                    enabled = !isScanning,
+                    enabled = actionsEnabled && !isScanning,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
                     if (isScanning) {
@@ -423,6 +459,7 @@ fun DtcTabContent(
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
                     onClick = onClearRequest,
+                    enabled = actionsEnabled && !isScanning,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRedDark)
                 ) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp), tint = ErrorRedDark)
@@ -479,12 +516,13 @@ fun DtcTabContent(
 fun VehicleControlsTabContent(
     vehicle: VehicleEntity?,
     commands: List<VehicleCommandEntity>,
+    actionsEnabled: Boolean,
+    profileSwitchEnabled: Boolean,
     isExecuting: Boolean,
     executingName: String?,
     onSwitchProfile: () -> Unit,
     onExecuteCommand: (VehicleCommandEntity) -> Unit
 ) {
-    var showIdleRelearnGuide by remember { mutableStateOf(false) }
 
     val resetCommands = remember(commands) {
         commands.filter { it.category == CommandCategory.ECU_RESET || (it.category == CommandCategory.DTC_CLEAR && !it.isGeneral) }
@@ -541,6 +579,7 @@ fun VehicleControlsTabContent(
 
             OutlinedButton(
                 onClick = onSwitchProfile,
+                enabled = profileSwitchEnabled,
                 modifier = Modifier.padding(start = 8.dp)
             ) {
                 Icon(
@@ -601,7 +640,7 @@ fun VehicleControlsTabContent(
                         .padding(12.dp)
                 ) {
                     Text(
-                        text = "No specialized reset routines found for this vehicle profile. Tap 'Profiles' to generate deeper ECU routines with AI.",
+                        text = "No OEM reset commands saved yet. Open Garage → Discover OEM commands (AI) to add executable routines for this car.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -630,7 +669,7 @@ fun VehicleControlsTabContent(
                         if (cmd.isSupported && cmd.commandHex.isNotBlank()) {
                             Button(
                                 onClick = { onExecuteCommand(cmd) },
-                                enabled = !isExecuting
+                                enabled = actionsEnabled && !isExecuting
                             ) {
                                 Text("Execute")
                             }
@@ -678,7 +717,7 @@ fun VehicleControlsTabContent(
                         .padding(12.dp)
                 ) {
                     Text(
-                        text = "Standard SAE J1979 does not permit bi-directional actuator testing without OEM security access. Use 'Profiles' to configure vehicle-specific commands.",
+                        text = "No OEM actuator tests saved yet. Use Garage → Discover OEM commands (AI) to add verified hex commands for this vehicle.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -709,7 +748,7 @@ fun VehicleControlsTabContent(
                         if (test.isSupported && test.commandHex.isNotBlank()) {
                             OutlinedButton(
                                 onClick = { onExecuteCommand(test) },
-                                enabled = !isExecuting
+                                enabled = actionsEnabled && !isExecuting
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -760,7 +799,7 @@ fun VehicleControlsTabContent(
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
                             onClick = { onExecuteCommand(cutTest) },
-                            enabled = !isExecuting && cutTest.isSupported
+                            enabled = actionsEnabled && !isExecuting && cutTest.isSupported
                         ) {
                             Text(shortLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
@@ -790,59 +829,12 @@ fun VehicleControlsTabContent(
             }
         }
 
-        // Mitsubishi 4G64 Official Idle Relearn Procedure (if applicable)
-        if (vehicle?.model?.contains("Galant", ignoreCase = true) == true ||
-            vehicle?.engineCode?.contains("4G64", ignoreCase = true) == true) {
-            Spacer(modifier = Modifier.height(16.dp))
-            DiagnosticCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showIdleRelearnGuide = !showIdleRelearnGuide },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "4G64 Official Idle Relearn Procedure",
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = "Required after battery disconnect or fuel trim reset",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Icon(
-                        if (showIdleRelearnGuide) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                AnimatedVisibility(visible = showIdleRelearnGuide) {
-                    Column(modifier = Modifier.padding(top = 12.dp)) {
-                        Text("1. Ensure engine is cold or at ambient temperature. Turn off all accessories (A/C, heater blower, radio, headlights).", style = MaterialTheme.typography.bodySmall)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("2. Turn ignition key to ON (do not crank) for 10 seconds. This allows the stepper motor to home and record the base position.", style = MaterialTheme.typography.bodySmall)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("3. Start the engine WITHOUT touching the throttle pedal.", style = MaterialTheme.typography.bodySmall)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("4. Allow engine to idle in Park/Neutral for 10 minutes until coolant temperature reaches at least 82°C (180°F).", style = MaterialTheme.typography.bodySmall)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("5. Turn A/C to MAX and let it idle for an additional 5 minutes so the ECU learns the A/C compressor electrical idle offset.", style = MaterialTheme.typography.bodySmall)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("6. Take the vehicle on a 15-minute test drive with varying speed (city stop-and-go + highway cruise) to populate LTFT Mid and High cells.", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
     }
 }
 
 @Composable
 fun ObdWriteTerminalTabContent(
+    actionsEnabled: Boolean,
     inputText: String,
     onInputTextChange: (String) -> Unit,
     isSending: Boolean,
@@ -851,16 +843,15 @@ fun ObdWriteTerminalTabContent(
     onClearLogs: () -> Unit
 ) {
     val quickPresets = listOf(
+        "03" to "Mode 03 Read DTCs",
+        "07" to "Mode 07 Pending DTCs",
         "04" to "Mode 04 Clear DTCs",
-        "14 FF 00" to "MUT-II Clear All",
-        "30 1C 00" to "Reset Fuel Trims",
-        "30 08 20" to "IAC Stepper Home",
         "ATRV" to "Battery Voltage",
         "0100" to "Supported PIDs",
+        "010C" to "Engine RPM",
         "ATDP" to "Active Protocol",
         "ATI" to "Adapter Version",
-        "ATSH 686AF1" to "Galant ECU Header",
-        "30 01 01" to "Fuel Pump Test"
+        "ATSP0" to "Auto Protocol Search"
     )
 
     Column(
@@ -892,7 +883,7 @@ fun ObdWriteTerminalTabContent(
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = { onSendCommand(inputText) },
-                    enabled = !isSending && inputText.isNotBlank()
+                    enabled = actionsEnabled && !isSending && inputText.isNotBlank()
                 ) {
                     if (isSending) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
@@ -924,7 +915,7 @@ fun ObdWriteTerminalTabContent(
                             OutlinedButton(
                                 modifier = Modifier.weight(1f),
                                 onClick = { onSendCommand(cmd) },
-                                enabled = !isSending
+                                enabled = actionsEnabled && !isSending
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(cmd, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)

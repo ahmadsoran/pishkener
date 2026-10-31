@@ -147,9 +147,83 @@ class MechanicChatAssistant(
 
     fun getHistory(): List<ChatMessage> = conversationHistory.toList()
 
+    var onMessagePersist: (suspend (role: MessageRole, text: String) -> Unit)? = null
+
+    fun restoreHistory(history: List<ChatMessage>) {
+        conversationHistory.clear()
+        conversationHistory.addAll(history)
+        _messages.value = conversationHistory.toList()
+    }
+
     fun clearHistory() {
         conversationHistory.clear()
         _messages.value = emptyList()
+    }
+
+    /** Appends an assistant turn without calling the LLM (e.g. OBD agent status lines). */
+    fun appendAssistantMessage(message: ChatMessage) {
+        conversationHistory.add(message)
+        _messages.value = conversationHistory.toList()
+    }
+
+    /**
+     * Builds a sanitized, strictly alternating turn sequence for stateless LLM APIs.
+     * Implements an Anchored Context Window:
+     * - Retains the foundational initial exchange (Turns 1 & 2: initial issue + initial plan).
+     * - Retains the most recent active dialogue turns leading up to the current query.
+     * - Enforces strict role alternation (merges consecutive identical roles) required by Gemini and Anthropic.
+     * - Guarantees the payload starts with a USER message and ends with a USER message.
+     */
+    fun buildSanitizedContext(maxTurns: Int = 16): List<ChatMessage> {
+        val nonError = conversationHistory.filter { !it.isError && it.text.isNotBlank() }
+        if (nonError.isEmpty()) return emptyList()
+
+        // Step 1: Merge consecutive same-role messages so roles strictly alternate
+        val alternating = mutableListOf<ChatMessage>()
+        for (msg in nonError) {
+            val last = alternating.lastOrNull()
+            if (last != null && last.role == msg.role) {
+                alternating[alternating.lastIndex] = last.copy(
+                    text = "${last.text}\n\n${msg.text}"
+                )
+            } else {
+                alternating.add(msg)
+            }
+        }
+
+        // Step 2: Ensure starts with USER
+        while (alternating.isNotEmpty() && alternating.first().role != MessageRole.USER) {
+            alternating.removeAt(0)
+        }
+
+        // Step 3: Ensure ends with USER (the user's pending query)
+        while (alternating.isNotEmpty() && alternating.last().role != MessageRole.USER) {
+            alternating.removeAt(alternating.lastIndex)
+        }
+
+        if (alternating.size <= maxTurns) {
+            return alternating
+        }
+
+        // Step 4: Anchored Context Window
+        // Preserve initial exchange (turn 1: user problem, turn 2: model diagnostic plan)
+        val anchoredHead = alternating.take(2)
+        val remainingBudget = maxTurns - 2
+        var tail = alternating.drop(2).takeLast(remainingBudget).toMutableList()
+
+        // Tail must end with USER
+        while (tail.isNotEmpty() && tail.last().role != MessageRole.USER) {
+            tail.removeAt(tail.lastIndex)
+        }
+
+        // The head ends with ASSISTANT (if it was 2 items). The tail must therefore start with USER!
+        if (anchoredHead.size == 2 && anchoredHead[1].role == MessageRole.ASSISTANT) {
+            while (tail.isNotEmpty() && tail.first().role != MessageRole.USER) {
+                tail.removeAt(0)
+            }
+        }
+
+        return (anchoredHead + tail).distinctBy { "${it.timestampMs}_${it.role}_${it.text.take(20)}" }
     }
 
     private data class ChatAttempt(
@@ -188,6 +262,7 @@ class MechanicChatAssistant(
         val userMsg = ChatMessage(MessageRole.USER, userText)
         conversationHistory.add(userMsg)
         _messages.value = conversationHistory.toList()
+        onMessagePersist?.invoke(MessageRole.USER, userText)
 
         val activeKey = getProviderApiKey(currentProvider)
         if (activeKey.isBlank()) {
@@ -245,6 +320,7 @@ class MechanicChatAssistant(
             3. When Vehicle Test & Diagnostic Logs are attached above, explicitly reference their test dates, car details, Drive Test step outcomes/anomalies, DTC records, and sensor readings in your diagnosis.
             4. Provide exact OEM part numbers, torque specifications, pinouts, wire colors, and step-by-step diagnostic checks.
             5. Format your responses using rich Markdown (headings, bold text, bulleted/numbered lists, markdown tables for pinouts/specs, and code blocks for hex commands).
+            6. For live OBD requests (DTC scan, clear codes, PID reads), the app may already have executed ELM327 commands with user approval — interpret those results in your answer; do not claim you ran commands the app did not run.
         """.trimIndent()
 
         when (currentProvider) {
@@ -268,15 +344,15 @@ class MechanicChatAssistant(
         }
     }
 
-    private fun sendGeminiChatMessage(
+    private suspend fun sendGeminiChatMessage(
         key: String,
         systemInstruction: String,
         liveSensorCount: Int,
         attachedLogsCount: Int
     ): Result<String> {
+        val contextTurns = buildSanitizedContext()
         val contents = JSONArray()
-        for (msg in conversationHistory) {
-            if (msg.isError) continue
+        for (msg in contextTurns) {
             contents.put(JSONObject().apply {
                 put("role", if (msg.role == MessageRole.USER) "user" else "model")
                 put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
@@ -394,6 +470,7 @@ class MechanicChatAssistant(
                 )
                 conversationHistory.add(assistantMsg)
                 _messages.value = conversationHistory.toList()
+                onMessagePersist?.invoke(MessageRole.ASSISTANT, replyText.trim())
                 return Result.success(replyText)
             } catch (e: Exception) {
                 lastErrorMsg = "${attempt.modelId}: ${e.message ?: e.javaClass.simpleName}"
@@ -403,7 +480,7 @@ class MechanicChatAssistant(
         return appendErrorAndFail("Gemini API Error: $lastErrorMsg")
     }
 
-    private fun sendOpenAiCompatibleChatMessage(
+    private suspend fun sendOpenAiCompatibleChatMessage(
         provider: AiProvider,
         baseUrl: String,
         apiKey: String,
@@ -412,13 +489,13 @@ class MechanicChatAssistant(
         liveSensorCount: Int,
         attachedLogsCount: Int
     ): Result<String> {
+        val contextTurns = buildSanitizedContext()
         val messagesArr = JSONArray().apply {
             put(JSONObject().apply {
                 put("role", "system")
                 put("content", systemInstruction)
             })
-            for (msg in conversationHistory) {
-                if (msg.isError) continue
+            for (msg in contextTurns) {
                 put(JSONObject().apply {
                     put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
                     put("content", msg.text)
@@ -487,6 +564,7 @@ class MechanicChatAssistant(
                 )
                 conversationHistory.add(assistantMsg)
                 _messages.value = conversationHistory.toList()
+                onMessagePersist?.invoke(MessageRole.ASSISTANT, replyText.trim())
                 return Result.success(replyText)
             } catch (e: Exception) {
                 lastErrorMsg = "$modelId: ${e.message ?: e.javaClass.simpleName}"
@@ -496,28 +574,20 @@ class MechanicChatAssistant(
         return appendErrorAndFail("${provider.displayName} API Error: $lastErrorMsg")
     }
 
-    private fun sendAnthropicChatMessage(
+    private suspend fun sendAnthropicChatMessage(
         apiKey: String,
         modelsToTry: List<String>,
         systemInstruction: String,
         liveSensorCount: Int,
         attachedLogsCount: Int
     ): Result<String> {
+        val contextTurns = buildSanitizedContext()
         val messagesArr = JSONArray()
-        var lastRole = ""
-        for (msg in conversationHistory) {
-            if (msg.isError) continue
-            val role = if (msg.role == MessageRole.USER) "user" else "assistant"
-            if (role == lastRole && messagesArr.length() > 0) {
-                val prev = messagesArr.getJSONObject(messagesArr.length() - 1)
-                prev.put("content", prev.optString("content", "") + "\n\n" + msg.text)
-            } else {
-                messagesArr.put(JSONObject().apply {
-                    put("role", role)
-                    put("content", msg.text)
-                })
-                lastRole = role
-            }
+        for (msg in contextTurns) {
+            messagesArr.put(JSONObject().apply {
+                put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
+                put("content", msg.text)
+            })
         }
 
         val url = "https://api.anthropic.com/v1/messages"
@@ -584,6 +654,7 @@ class MechanicChatAssistant(
                 )
                 conversationHistory.add(assistantMsg)
                 _messages.value = conversationHistory.toList()
+                onMessagePersist?.invoke(MessageRole.ASSISTANT, replyText.trim())
                 return Result.success(replyText)
             } catch (e: Exception) {
                 lastErrorMsg = "$modelId: ${e.message ?: e.javaClass.simpleName}"

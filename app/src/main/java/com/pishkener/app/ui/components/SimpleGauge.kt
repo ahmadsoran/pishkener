@@ -1,5 +1,6 @@
 package com.pishkener.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -17,14 +18,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.pishkener.app.ui.theme.AutomotiveBlueDark
-import com.pishkener.app.ui.theme.CleanGreenDark
 import com.pishkener.app.ui.theme.ErrorRedDark
 import com.pishkener.app.ui.theme.WarningAmberDark
 import kotlin.math.abs
@@ -38,18 +36,23 @@ fun SimpleGauge(
     max: Float,
     modifier: Modifier = Modifier,
     warningThreshold: Float? = null,
-    dangerThreshold: Float? = null
+    dangerThreshold: Float? = null,
+    isLive: Boolean = true
 ) {
+    val effectiveTarget = if (isLive) value.coerceIn(min, max) else min
     val animatedValue by animateFloatAsState(
-        targetValue = value.coerceIn(min, max),
-        animationSpec = tween(durationMillis = 200),
+        targetValue = effectiveTarget,
+        animationSpec = tween(durationMillis = 220),
         label = "GaugeValue"
     )
 
-    // Detect bipolar gauges (e.g. Fuel Trim -25% to +25%) where 0 is center-neutral
-    val isBipolar = min < 0f && max > 0f
+    // Center-zero bipolar only (e.g. fuel trim -25..+25). Signed ranges like ECT -40..140 use linear arc.
+    val span = max - min
+    val isCenterZeroBipolar = min < 0f && max > 0f && span > 0f && kotlin.math.abs(min + max) < 0.01f * span
 
-    val (activeStartAngle, sweepAngle) = if (isBipolar) {
+    val (activeStartAngle, sweepAngle) = if (!isLive) {
+        Pair(150f, 0f)
+    } else if (isCenterZeroBipolar) {
         val centerAngle = 270f // Top dead center: 150° + 120° = 270°
         when {
             animatedValue > 0.05f -> {
@@ -67,12 +70,18 @@ fun SimpleGauge(
         Pair(150f, progressFraction * 240f)
     }
 
-    val evaluatedValue = if (isBipolar) abs(animatedValue) else animatedValue
-    val arcColor = when {
+    val evaluatedValue = if (isCenterZeroBipolar) abs(animatedValue) else animatedValue
+    val targetArcColor = when {
+        !isLive -> MaterialTheme.colorScheme.outline
         dangerThreshold != null && evaluatedValue >= dangerThreshold -> ErrorRedDark
         warningThreshold != null && evaluatedValue >= warningThreshold -> WarningAmberDark
         else -> MaterialTheme.colorScheme.primary
     }
+    val arcColor by animateColorAsState(
+        targetValue = targetArcColor,
+        animationSpec = tween(250),
+        label = "GaugeArcColor"
+    )
 
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val centerTickColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
@@ -99,7 +108,7 @@ fun SimpleGauge(
             )
 
             // Center 0% tick for bipolar gauges
-            if (isBipolar) {
+            if (isCenterZeroBipolar) {
                 drawArc(
                     color = centerTickColor,
                     startAngle = 269f,
@@ -134,14 +143,23 @@ fun SimpleGauge(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = if (isBipolar && animatedValue != 0f) String.format("%+.1f", animatedValue) else if (animatedValue.toInt().toFloat() == animatedValue) animatedValue.toInt().toString() else String.format("%.1f", animatedValue),
+                text = if (!isLive) {
+                    "--"
+                } else if (isCenterZeroBipolar && animatedValue != 0f) {
+                    String.format("%+.1f", animatedValue)
+                } else if (animatedValue.toInt().toFloat() == animatedValue) {
+                    animatedValue.toInt().toString()
+                } else {
+                    String.format("%.1f", animatedValue)
+                },
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = if (isLive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
             )
             Text(
-                text = unit,
+                text = if (isLive) unit else "$unit • OFFLINE",
                 style = MaterialTheme.typography.bodySmall,
+                fontSize = if (isLive) 12.sp else 10.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }

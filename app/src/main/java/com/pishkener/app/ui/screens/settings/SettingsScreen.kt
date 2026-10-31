@@ -23,13 +23,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.TravelExplore
@@ -112,6 +114,7 @@ fun SettingsScreen(
     val savedWifiPort by repository.preferences.wifiPort.collectAsState()
     val googleSearchEnabled by repository.preferences.googleSearchEnabled.collectAsState()
     val liveToolsEnabled by repository.preferences.liveToolsEnabled.collectAsState()
+    val isDarkMode by repository.preferences.darkMode.collectAsState()
     val connState by repository.connectionState.collectAsState()
 
     var selectedProvider by remember(activeProvider) { mutableStateOf(activeProvider) }
@@ -167,10 +170,10 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
             Spacer(modifier = Modifier.width(8.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Pishkener Settings",
                     style = MaterialTheme.typography.titleMedium,
@@ -178,9 +181,57 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Hardware transports, connection testing & Multi-AI Providers",
+                    text = "Hardware transports, theme & Multi-AI Providers",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = { repository.preferences.saveDarkMode(!isDarkMode) }) {
+                Icon(
+                    if (isDarkMode) Icons.Default.DarkMode else Icons.Default.LightMode,
+                    contentDescription = "Toggle Dark Mode",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Appearance & Display Theme Card with Switch
+        DiagnosticCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        if (isDarkMode) Icons.Default.DarkMode else Icons.Default.LightMode,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "Dark Mode",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isDarkMode) "Cyber-Automotive dark slate theme active" else "Clean technical paper light theme active",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = isDarkMode,
+                    onCheckedChange = { repository.preferences.saveDarkMode(it) }
                 )
             }
         }
@@ -506,6 +557,7 @@ fun SettingsScreen(
                             }
                         }
                     },
+                    enabled = !isTestingApiKey && apiKeyText.isNotBlank(),
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
@@ -594,12 +646,12 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Web Search Grounding (Gemini Native)",
+                        text = "Web Search Grounding",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Enables live web search for TSB bulletins, OEM recalls, and real-time parts pricing when using Google Gemini.",
+                        text = "Enables live web search for TSB bulletins, OEM recalls, and real-time parts pricing.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -668,7 +720,7 @@ fun SettingsScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = DarkBackground,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.size(68.dp)
                 ) {
@@ -701,7 +753,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Real-time OBD-II ELM327 protocol engine, Mitsubishi enhanced telemetry, and Gemini 2.5 AI mechanic diagnostic integration.",
+                        text = "Real-time OBD-II ELM327 protocol engine, Mitsubishi enhanced telemetry, and AI mechanic diagnostic integration.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
