@@ -41,6 +41,18 @@ object VehicleDatabaseSeeder {
         val vehiclesToRemove = (fakeGenericVehicles + galantOrMutVehicles).distinctBy { it.id }
         val realVehicles = allVehicles.filterNot { v -> vehiclesToRemove.any { it.id == v.id } }
 
+        for (vehicle in realVehicles) {
+            if (hasLegacyMutObdDefaults(vehicle)) {
+                vehicleDao.updateVehicle(
+                    vehicle.copy(
+                        preferredProtocol = "Automatic OBD-II (ATSP0)",
+                        targetHeader = "AUTO",
+                        customInitCommands = "ATSP0"
+                    )
+                )
+            }
+        }
+
         if (vehiclesToRemove.isNotEmpty()) {
             val fallbackRealVehicleId = realVehicles.firstOrNull { it.isDefault }?.id
                 ?: realVehicles.firstOrNull()?.id
@@ -58,5 +70,13 @@ object VehicleDatabaseSeeder {
                 vehicleDao.setDefaultVehicle(fallbackRealVehicleId)
             }
         }
+    }
+
+    private fun hasLegacyMutObdDefaults(vehicle: com.pishkener.app.core.database.entity.VehicleEntity): Boolean {
+        return vehicle.preferredProtocol.equals("ISO 9141-2", ignoreCase = true) ||
+            vehicle.targetHeader.equals("686AF1", ignoreCase = true) ||
+            vehicle.customInitCommands?.contains("686AF1", ignoreCase = true) == true ||
+            (vehicle.customInitCommands?.contains("ATSP3", ignoreCase = true) == true &&
+                vehicle.customInitCommands.contains("ATIB10", ignoreCase = true))
     }
 }

@@ -20,9 +20,9 @@ data class VehicleEntity(
     val engineDisplacementLiters: Double,     // 2.4
     val engineCode: String,                   // "4G64 SOHC 16V"
     val vin: String? = null,
-    val preferredProtocol: String? = "ISO 9141-2",
-    val targetHeader: String? = "686AF1",
-    val customInitCommands: String? = "ATSP3\nATIB10\nATSH 686AF1",
+    val preferredProtocol: String? = "Automatic OBD-II (ATSP0)",
+    val targetHeader: String? = "AUTO",
+    val customInitCommands: String? = "ATSP0",
     val curbWeightKg: Double = 1420.0,
     val frontalAreaSqMeters: Double = 2.18,
     val dragCoefficient: Double = 0.31,

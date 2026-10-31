@@ -40,7 +40,8 @@ class MechanicChatAssistant(
     private val liveSensorProvider: (String) -> LiveSensorValue? = { null },
     private val allSensorsProvider: () -> Map<String, LiveSensorValue> = { emptyMap() },
     private val activeDtcProvider: suspend () -> List<String> = { emptyList() },
-    private val vehicleInfoProvider: () -> String = { "No Vehicle Selected" }
+    private val vehicleInfoProvider: () -> String = { "No Vehicle Selected" },
+    private val obdLinkProvider: () -> String = { "Unknown" }
 ) {
     private val fastProbeClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -280,16 +281,22 @@ class MechanicChatAssistant(
         val liveSensors = if (enableLiveTools) allSensorsProvider() else emptyMap()
         val dtcs = if (enableLiveTools) activeDtcProvider() else emptyList()
 
+        val linkState = obdLinkProvider()
+        val ecuLive = linkState.contains("ECU live", ignoreCase = true)
         val telemetryBlock = if (liveSensors.isNotEmpty()) {
             liveSensors.values.joinToString("\n") { "- ${it.label} (PID ${it.pid}): ${it.value} ${it.unit}" }
+        } else if (ecuLive) {
+            "ECU connected but no live PIDs in this snapshot yet — use OBD agent commands (Mode 03 / PID reads) instead of guessing values."
         } else {
-            "OBD-II Adapter Disconnected (0 active live sensors streaming). Do NOT invent or assume fake live sensor readings."
+            "No live sensor stream ($linkState). Do NOT invent sensor values. Tell the user to Connect OBD and run Link Diagnostic, or approve OBD agent scans when the adapter is linked."
         }
 
         val dtcBlock = if (dtcs.isNotEmpty()) {
             dtcs.joinToString(", ")
+        } else if (ecuLive) {
+            "None stored in session yet — offer Mode 03 scan via OBD agent if user asks for codes."
         } else {
-            "None detected (or OBD disconnected)"
+            "None (adapter/ECU not ready)"
         }
 
         val selectedLogs = _attachedLogs.value
@@ -308,6 +315,7 @@ class MechanicChatAssistant(
         val systemInstruction = """
             You are Pishkener's AI Master Mechanic assistant in the vehicle cabin.
             Active Vehicle Profile: ${vehicleInfoProvider()}
+            OBD Link Status: $linkState
             Active Trouble Codes (DTCs): $dtcBlock
             Real-Time OBD-II Telemetry Snapshot:
             $telemetryBlock
@@ -315,12 +323,13 @@ class MechanicChatAssistant(
             $attachedLogsKnowledgeBlock
 
             CRITICAL RULES:
-            1. Never invent, mock, or hallucinate live sensor values if the OBD-II adapter is disconnected.
-            2. Ground your answers specifically on the Active Vehicle Profile (${vehicleInfoProvider()}), any attached Vehicle Test & Diagnostic Logs above, and any real telemetry or trouble codes shown above.
-            3. When Vehicle Test & Diagnostic Logs are attached above, explicitly reference their test dates, car details, Drive Test step outcomes/anomalies, DTC records, and sensor readings in your diagnosis.
-            4. Provide exact OEM part numbers, torque specifications, pinouts, wire colors, and step-by-step diagnostic checks.
-            5. Format your responses using rich Markdown (headings, bold text, bulleted/numbered lists, markdown tables for pinouts/specs, and code blocks for hex commands).
-            6. For live OBD requests (DTC scan, clear codes, PID reads), the app may already have executed ELM327 commands with user approval — interpret those results in your answer; do not claim you ran commands the app did not run.
+            1. Never invent live sensor values. When ECU is live, reason from telemetry and OBD command results shown in chat.
+            2. You ARE embedded in Pishkener with ELM327 tools: for DTC/PID/debug requests the app runs an OBD command agent (user approves each command). Never say you cannot access the OBD port — instead guide Connect → Link Diagnostic → approve scans.
+            3. Ground answers on the vehicle profile, attached logs, link status, telemetry, DTCs, and any OBD command output already in the conversation.
+            4. When logs are attached, reference dates, drive-test steps, DTCs, and sensor readings from those logs.
+            5. Provide OEM specs, pinouts, and step-by-step checks when relevant.
+            6. Use rich Markdown (headings, lists, tables, code blocks for hex).
+            7. Interpret ELM327 results the app executed; do not pretend to run commands that never ran.
         """.trimIndent()
 
         when (currentProvider) {

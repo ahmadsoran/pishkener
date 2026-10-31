@@ -2,6 +2,7 @@ package com.pishkener.app.domain.obd
 
 import com.pishkener.app.core.hardware.ObdTransport
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -19,42 +20,80 @@ class Elm327Engine(
         customHeader: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            // 1. Reset ELM327
-            val zResp = sendCommandRaw("ATZ").getOrThrow()
-            detectedAdapterVersion = if (zResp.isNotBlank()) zResp.lines().first() else "ELM327"
+            runElmBaseInit()
 
-            // 2. Torque Pro fast handshake (see car_commands/elm327_at_commands.csv)
-            sendCommandRaw("ATE0").getOrThrow() // Echo Off
-            sendCommandRaw("ATL0").getOrThrow() // Linefeeds Off
-            sendCommandRaw("ATS0").getOrThrow() // Spaces Off
-            sendCommandRaw("ATH0").getOrThrow() // Headers Off (standard Mode 01)
-            sendCommandRaw("ATAT2").getOrThrow() // Adaptive Timing (Aggressive)
-            sendCommandRaw("ATST19").getOrThrow() // Timeout ~100ms
-
-            // 3. Set protocol
-            currentProtocol = targetProtocol
-            for (initCmd in targetProtocol.defaultInitCommands) {
-                sendCommandRaw(initCmd).getOrThrow()
+            val tryOrder = if (targetProtocol == ObdProtocol.AUTO) {
+                listOf(ObdProtocol.AUTO)
+            } else {
+                listOf(targetProtocol, ObdProtocol.AUTO)
             }
 
-            // 4. Custom Header if requested
-            if (!customHeader.isNullOrBlank()) {
-                sendCommandRaw("ATSH $customHeader").getOrThrow()
+            var lastError = "ECU did not respond to PID 0100"
+            for (protocol in tryOrder) {
+                applyProtocol(protocol, customHeader)
+                val lockTest = sendCommandRaw("0100", ecuProbeTimeoutMs(protocol)).getOrNull().orEmpty()
+                if (isPositiveEcuResponse(lockTest)) {
+                    return@withContext Result.success(Unit)
+                }
+                lastError = lockTest.ifBlank { lastError }
             }
-
-            // 5. Verify connectivity with standard OBD 0100
-            val lockTest = sendCommandRaw("0100", 3000).getOrNull() ?: ""
-            if (lockTest.contains("UNABLE TO CONNECT", ignoreCase = true) ||
-                lockTest.contains("CAN ERROR", ignoreCase = true) ||
-                lockTest.contains("BUS INIT: ...ERROR", ignoreCase = true)
-            ) {
-                return@withContext Result.failure(IllegalStateException("ECU communication handshake failed: $lockTest"))
-            }
-
-            Result.success(Unit)
+            Result.failure(IllegalStateException("ECU communication handshake failed: $lastError"))
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private suspend fun runElmBaseInit() {
+        val zResp = sendCommandRaw("ATZ", 3500).getOrNull().orEmpty()
+        detectedAdapterVersion = zResp.lines().map { it.trim() }.firstOrNull { it.isNotBlank() }
+            ?: detectedAdapterVersion.takeIf { it != "Unknown" } ?: "ELM327"
+        delay(300)
+
+        // Torque-style init; non-fatal if one line fails on clone adapters
+        listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATAL", "ATAT1", "ATST32").forEach { at ->
+            sendCommandRaw(at, 1500)
+        }
+    }
+
+    private suspend fun applyProtocol(protocol: ObdProtocol, customHeader: String?) {
+        currentProtocol = protocol
+        if (protocol == ObdProtocol.AUTO || protocol == ObdProtocol.ISO_15765_4_CAN_11_500 ||
+            protocol == ObdProtocol.ISO_15765_4_CAN_29_500 ||
+            protocol == ObdProtocol.ISO_15765_4_CAN_11_250 ||
+            protocol == ObdProtocol.ISO_15765_4_CAN_29_250
+        ) {
+            sendCommandRaw("ATAT2", 1500)
+            sendCommandRaw("ATST19", 1500)
+        } else {
+            sendCommandRaw("ATAT1", 1500)
+            sendCommandRaw("ATST32", 1500)
+        }
+
+        for (initCmd in protocol.defaultInitCommands) {
+            sendCommandRaw(initCmd, 2500)
+        }
+
+        if (protocol == ObdProtocol.ISO_9141_2 || protocol == ObdProtocol.ISO_14230_4_KWP_5BAUD) {
+            sendCommandRaw("ATSI", 8000)
+        }
+
+        if (!customHeader.isNullOrBlank() && !customHeader.equals("AUTO", ignoreCase = true)) {
+            sendCommandRaw("ATSH $customHeader", 2000)
+        }
+    }
+
+    private fun ecuProbeTimeoutMs(protocol: ObdProtocol): Long = when (protocol) {
+        ObdProtocol.AUTO -> 12_000L
+        ObdProtocol.ISO_9141_2, ObdProtocol.ISO_14230_4_KWP_5BAUD -> 15_000L
+        else -> 8000L
+    }
+
+    fun isPositiveEcuResponse(cleaned: String): Boolean {
+        if (cleaned.isBlank()) return false
+        if (isErrorResponse(cleaned)) return false
+        if (cleaned.contains("41 00") || cleaned.contains("4100")) return true
+        val bytes = parseHexBytes(cleaned)
+        return bytes.size >= 2 && (bytes[0] == 0x41 || bytes[0] == 0x49)
     }
 
     suspend fun sendCommandRaw(command: String, timeoutMs: Long = 2000): Result<String> {
@@ -67,7 +106,8 @@ class Elm327Engine(
             .replace("\r", " ")
             .replace("\n", " ")
             .replace(">", "")
-            .replace("SEARCHING...", "")
+            .replace("SEARCHING...", "", ignoreCase = true)
+            .replace("SEARCHING…", "", ignoreCase = true)
             .replace("STOPPED", "")
             .trim()
             .uppercase(Locale.US)
@@ -75,11 +115,11 @@ class Elm327Engine(
 
     fun isErrorResponse(cleaned: String): Boolean {
         return cleaned.contains("NO DATA") ||
-                cleaned.contains("UNABLE TO CONNECT") ||
-                cleaned.contains("BUS BUSY") ||
-                cleaned.contains("CAN ERROR") ||
-                cleaned.contains("FB ERROR") ||
-                cleaned.contains("ERROR")
+            cleaned.contains("UNABLE TO CONNECT") ||
+            cleaned.contains("BUS BUSY") ||
+            cleaned.contains("CAN ERROR") ||
+            cleaned.contains("FB ERROR") ||
+            (cleaned.contains("ERROR") && !cleaned.contains("41"))
     }
 
     fun parseHexBytes(cleaned: String): List<Int> {
@@ -99,11 +139,39 @@ class Elm327Engine(
         return bytes
     }
 
-    suspend fun readBatteryVoltage(): String {
+    /** Strip mode/PID prefix (41 0C …) so equations use A,B,… like Torque. */
+    fun extractPidPayloadBytes(cleaned: String, mode: String, pid: String): List<Int> {
+        if (isErrorResponse(cleaned)) return emptyList()
+        val bytes = parseHexBytes(cleaned)
+        if (bytes.isEmpty()) return emptyList()
+        val modeByte = mode.toIntOrNull(16)?.plus(0x40) ?: return bytes
+        val pidByte = pid.toIntOrNull(16) ?: return emptyList()
+        for (i in 0 until bytes.size - 1) {
+            if (bytes[i] == modeByte && bytes[i + 1] == pidByte) {
+                return bytes.drop(i + 2)
+            }
+        }
+        if (bytes.size >= 2 && bytes[0] == modeByte) {
+            return bytes.drop(2)
+        }
+        return bytes
+    }
 
+    fun parseAdapterVoltageVolts(cleaned: String): Float? {
+        val raw = cleaned.replace("V", "", ignoreCase = true).trim()
+        return raw.toFloatOrNull()
+    }
+
+    suspend fun readBatteryVoltage(): String {
         return try {
-            val resp = sendCommandRaw("ATRV", 1000).getOrNull() ?: ""
-            if (resp.contains("V")) resp else if (resp.isNotBlank()) "$resp V" else "Unknown"
+            val resp = sendCommandRaw("ATRV", 2000).getOrNull().orEmpty()
+            when {
+                resp.isBlank() -> "Unknown"
+                isErrorResponse(resp) -> "Unknown"
+                resp.contains("V") -> resp
+                resp.toFloatOrNull() != null -> "$resp V"
+                else -> "Unknown"
+            }
         } catch (_: Exception) {
             "Unknown"
         }
@@ -111,8 +179,8 @@ class Elm327Engine(
 
     suspend fun readAdapterInfo(): String {
         return try {
-            val resp = sendCommandRaw("ATI", 1000).getOrNull() ?: ""
-            if (resp.isNotBlank()) resp else detectedAdapterVersion
+            val resp = sendCommandRaw("ATI", 2000).getOrNull().orEmpty()
+            if (resp.isNotBlank() && !isErrorResponse(resp)) resp else detectedAdapterVersion
         } catch (_: Exception) {
             detectedAdapterVersion
         }
@@ -120,8 +188,8 @@ class Elm327Engine(
 
     suspend fun readProtocolDescription(): String {
         return try {
-            val resp = sendCommandRaw("ATDP", 1000).getOrNull() ?: ""
-            if (resp.isNotBlank()) resp else currentProtocol.description
+            val resp = sendCommandRaw("ATDP", 2000).getOrNull().orEmpty()
+            if (resp.isNotBlank() && !isErrorResponse(resp)) resp else currentProtocol.description
         } catch (_: Exception) {
             currentProtocol.description
         }
@@ -130,10 +198,9 @@ class Elm327Engine(
     suspend fun runDiagnosticCheck(): com.pishkener.app.core.model.ObdConnectionHealth = withContext(Dispatchers.IO) {
         val steps = mutableListOf<com.pishkener.app.core.model.ConnectionStepResult>()
         var isEcuOk = false
-        var voltage = "--.-V"
+        var voltage = "Unknown"
         var rttMs = 0L
 
-        // Step 1: Transport Link
         val socketOk = transport.isConnected
         if (!socketOk) {
             steps.add(
@@ -158,17 +225,21 @@ class Elm327Engine(
             )
         )
 
-        // Step 2: Adapter ELM327 Identification
+        // Do not ATZ during live session — it drops protocol lock (Torque uses ATI / ATWS for status)
         val t0 = System.currentTimeMillis()
-        val atz = sendCommandRaw("ATZ", 2000).getOrNull()
+        val ati = sendCommandRaw("ATI", 2500).getOrNull().orEmpty()
         rttMs = System.currentTimeMillis() - t0
-        val version = if (!atz.isNullOrBlank()) atz.lines().first() else detectedAdapterVersion
-        if (atz.isNullOrBlank()) {
+        val version = if (ati.isNotBlank() && !isErrorResponse(ati)) {
+            ati.lines().firstOrNull { it.isNotBlank() } ?: detectedAdapterVersion
+        } else {
+            detectedAdapterVersion
+        }
+        if (ati.isBlank() || isErrorResponse(ati)) {
             steps.add(
                 com.pishkener.app.core.model.ConnectionStepResult(
                     title = "ELM327 Adapter Identification",
                     status = com.pishkener.app.core.model.StepStatus.FAILED,
-                    details = "Adapter failed to respond to ATZ reset. Adapter may be frozen or unpowered."
+                    details = "Adapter did not answer ATI. Try disconnect/reconnect or power-cycle the OBD plug."
                 )
             )
         } else {
@@ -181,9 +252,8 @@ class Elm327Engine(
             )
         }
 
-        // Step 3: Vehicle Battery Sense (Pin 16)
         voltage = readBatteryVoltage()
-        val numericV = voltage.replace("V", "").trim().toFloatOrNull()
+        val numericV = voltage.replace("V", "", ignoreCase = true).trim().toFloatOrNull()
         if (numericV != null && numericV > 10.0f) {
             val stateDesc = if (numericV >= 13.2f) "Alternator Charging" else "Ignition ON / Engine OFF"
             steps.add(
@@ -197,31 +267,34 @@ class Elm327Engine(
             steps.add(
                 com.pishkener.app.core.model.ConnectionStepResult(
                     title = "Vehicle Battery Voltage (OBD Pin 16)",
-                    status = if (numericV != null && numericV > 0f) com.pishkener.app.core.model.StepStatus.FAILED else com.pishkener.app.core.model.StepStatus.FAILED,
-                    details = "Low or missing voltage: $voltage. Check if adapter is plugged firmly into OBD-II port."
+                    status = com.pishkener.app.core.model.StepStatus.FAILED,
+                    details = "Low or missing voltage: $voltage. Check adapter seating and ignition ON."
                 )
             )
         }
 
-        // Step 4: Protocol & ECU Handshake
         val protoName = readProtocolDescription()
+        val ecuTest = sendCommandRaw("0100", 12_000).getOrNull().orEmpty()
+        isEcuOk = isPositiveEcuResponse(ecuTest)
+
         steps.add(
             com.pishkener.app.core.model.ConnectionStepResult(
                 title = "OBD-II Protocol Lock",
-                status = com.pishkener.app.core.model.StepStatus.PASSED,
-                details = "Active Protocol: $protoName"
+                status = if (isEcuOk) com.pishkener.app.core.model.StepStatus.PASSED else com.pishkener.app.core.model.StepStatus.FAILED,
+                details = if (isEcuOk) {
+                    "Active Protocol: $protoName"
+                } else {
+                    "Protocol reported as $protoName but ECU did not answer — try Automatic (ATSP0) with ignition ON."
+                }
             )
         )
 
-        // Step 5: Live ECU Communication (Mode 01 PID 00 / 0C)
-        val ecuTest = sendCommandRaw("0100", 2500).getOrNull() ?: ""
-        if (ecuTest.contains("41 00") || ecuTest.contains("4100") || parseHexBytes(ecuTest).isNotEmpty()) {
-            isEcuOk = true
+        if (isEcuOk) {
             steps.add(
                 com.pishkener.app.core.model.ConnectionStepResult(
                     title = "Vehicle ECU Communication",
                     status = com.pishkener.app.core.model.StepStatus.PASSED,
-                    details = "ECU responded successfully to PID 0100 query. Vehicle bus is active."
+                    details = "ECU responded to PID 0100. Vehicle bus is active."
                 )
             )
         } else {
@@ -229,7 +302,7 @@ class Elm327Engine(
                 com.pishkener.app.core.model.ConnectionStepResult(
                     title = "Vehicle ECU Communication",
                     status = com.pishkener.app.core.model.StepStatus.FAILED,
-                    details = "No reply from ECU ($ecuTest). Please ensure ignition switch is turned to ON/RUN."
+                    details = "No reply from ECU (${ecuTest.ifBlank { "empty" }}). Turn ignition to ON/RUN."
                 )
             )
         }
@@ -246,4 +319,3 @@ class Elm327Engine(
         )
     }
 }
-

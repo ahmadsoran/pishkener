@@ -146,6 +146,15 @@ class PishkenerRepository(private val context: Context) {
         vehicleInfoProvider = {
             val v = _activeVehicle.value
             if (v != null) "${v.year} ${v.make} ${v.model} ${v.trim} (${v.engineCode})" else "No Vehicle Profile Selected"
+        },
+        obdLinkProvider = {
+            val health = _connectionHealth.value
+            when {
+                !currentTransport.isConnected -> "Adapter not connected (tap Connect on dashboard)"
+                health.isEcuResponding -> "ECU live — ${health.protocolName}, ${"%.1f".format(health.queriesPerSecond)} cmds/s"
+                health.isSocketConnected -> "Adapter linked but ECU silent — run Link Diagnostic, ignition ON"
+                else -> "Unknown link state"
+            }
         }
     )
 
@@ -300,25 +309,22 @@ class PishkenerRepository(private val context: Context) {
                 customHeader = targetHeader
             )
             if (initRes.isSuccess) {
-                // Execute vehicle-specific custom AT init commands if defined
                 vehicle?.customInitCommands?.lines()?.forEach { line ->
                     val trimmed = line.trim()
                     if (trimmed.isBlank()) return@forEach
                     if (trimmed.contains("686AF1", ignoreCase = true)) return@forEach
-                    if (trimmed.startsWith("AT Z", ignoreCase = true)) return@forEach
-                    elmEngine.sendCommandRaw(trimmed, 1000)
+                    if (trimmed.startsWith("ATZ", ignoreCase = true) || trimmed.startsWith("AT Z", ignoreCase = true)) {
+                        return@forEach
+                    }
+                    if (trimmed.startsWith("ATSP", ignoreCase = true) && !trimmed.equals("ATSP0", ignoreCase = true)) {
+                        return@forEach
+                    }
+                    if (trimmed.startsWith("ATIB", ignoreCase = true)) return@forEach
+                    if (trimmed.startsWith("ATSH", ignoreCase = true)) return@forEach
+                    elmEngine.sendCommandRaw(trimmed, 2000)
                 }
 
-                val voltage = elmEngine.readBatteryVoltage()
-                val info = elmEngine.readAdapterInfo()
-                val proto = elmEngine.readProtocolDescription()
-                _connectionHealth.value = ObdConnectionHealth(
-                    isSocketConnected = true,
-                    adapterVersion = info,
-                    protocolName = proto,
-                    batteryVoltage = voltage,
-                    isEcuResponding = true
-                )
+                _connectionHealth.value = elmEngine.runDiagnosticCheck()
                 val dt = driveTestMachine.state.value
                 val resumeSession = if (dt.isInProgress && dt.scanSessionId > 0) {
                     db.scanSessionDao().getSessionById(dt.scanSessionId)
@@ -328,13 +334,23 @@ class PishkenerRepository(private val context: Context) {
                 } else {
                     startNewSession()
                 }
-                startPolling()
+                if (_connectionHealth.value.isEcuResponding) {
+                    startPolling()
+                }
             } else {
                 _connectionHealth.value = _connectionHealth.value.copy(
                     isSocketConnected = true,
                     adapterVersion = elmEngine.detectedAdapterVersion,
+                    isEcuResponding = false,
                     lastError = initRes.exceptionOrNull()?.message
                 )
+            }
+            return if (initRes.isSuccess && _connectionHealth.value.isEcuResponding) {
+                Result.success(Unit)
+            } else if (res.isSuccess) {
+                Result.failure(initRes.exceptionOrNull() ?: IllegalStateException(_connectionHealth.value.lastError ?: "ECU not responding"))
+            } else {
+                res
             }
         } else {
             _connectionHealth.value = _connectionHealth.value.copy(
@@ -383,70 +399,59 @@ class PishkenerRepository(private val context: Context) {
     private fun startPolling() {
         pollingJob?.cancel()
         pollingJob = scope.launch(limitedDispatcher) {
-            val vId = _activeVehicle.value?.id ?: 1L
-            val dbCommands = db.vehicleCommandDao().getCommandsByCategorySync(vId, CommandCategory.LIVE_PID)
-            val pidsToPoll: List<PidDefinition> = if (dbCommands.isNotEmpty()) {
-                dbCommands.filter { it.isSupported }.map { cmd ->
-                    val pidHex = (cmd.pid ?: cmd.commandHex.takeLast(2)).uppercase()
-                    val standard = StandardPids.findByPid(pidHex)
-                    PidDefinition(
-                        mode = cmd.mode ?: "01",
-                        pid = pidHex,
-                        name = cmd.name,
-                        shortLabel = standard?.shortLabel ?: cmd.name,
-                        equation = cmd.equation ?: standard?.equation ?: "A",
-                        min = cmd.minValue ?: standard?.min ?: 0f,
-                        max = cmd.maxValue ?: standard?.max ?: 100f,
-                        unit = cmd.unit ?: standard?.unit ?: "",
-                        description = cmd.description,
-                        isCustom = !cmd.isGeneral
-                    )
-                }
-            } else {
-                listOf(
-                    StandardPids.RPM,
-                    StandardPids.SPEED,
-                    StandardPids.COOLANT_TEMP,
-                    StandardPids.THROTTLE_POS,
-                    StandardPids.ENGINE_LOAD,
-                    StandardPids.MAF,
-                    StandardPids.MAP,
-                    StandardPids.STFT_B1,
-                    StandardPids.LTFT_B1,
-                    StandardPids.O2_VOLT_FRONT,
-                    StandardPids.BATTERY_VOLTAGE
-                )
-            }
+            // Torque polls dashboard PIDs in rotation — not every LIVE_PID row in the library each loop.
+            val gaugePids = StandardPids.GAUGE_POLL_PIDS
+            var rotateIndex = 0
+            var pollCycle = 0
 
             var lastDriveTestTick = System.currentTimeMillis()
             var queryCounter = 0
             var lastStatsTick = System.currentTimeMillis()
+            var ecuHitsThisSecond = 0
 
             while (isActive && currentTransport.isConnected) {
-                val currentSnapshot = mutableMapOf<String, LiveSensorValue>()
+                val currentSnapshot = _liveSensors.value.toMutableMap()
                 val loopStartMs = System.currentTimeMillis()
+                val batchSize = 4
+                val batch = (0 until batchSize).map { gaugePids[(rotateIndex + it) % gaugePids.size] }
+                rotateIndex = (rotateIndex + batchSize) % gaugePids.size
+                pollCycle++
 
-                for (pidDef in pidsToPoll) {
+                for (pidDef in batch) {
                     val cmd = "${pidDef.mode}${pidDef.pid}"
-                    val response = elmEngine.sendCommandRaw(cmd, 300).getOrNull() ?: continue
+                    val timeout = if (pidDef.pid == StandardPids.RPM.pid || pidDef.pid == StandardPids.SPEED.pid) {
+                        3500L
+                    } else {
+                        2500L
+                    }
+                    val response = elmEngine.sendCommandRaw(cmd, timeout).getOrNull() ?: continue
                     queryCounter++
-                    val bytes = elmEngine.parseHexBytes(response)
-                    if (bytes.isNotEmpty()) {
-                        // Skip echo prefix if present (e.g. 41 0C or 61 1A)
-                        val payloadBytes = if (bytes.size >= 2 && (bytes[0] == 0x41 || bytes[0] == 0x61)) {
-                            bytes.drop(2)
-                        } else bytes
+                    val payloadBytes = elmEngine.extractPidPayloadBytes(response, pidDef.mode, pidDef.pid)
+                    if (payloadBytes.isEmpty()) continue
+                    ecuHitsThisSecond++
+                    val parsedAst = equationParser.parse(pidDef.equation)
+                    val numericVal = equationParser.evaluate(parsedAst, payloadBytes).toFloat()
+                    currentSnapshot[pidDef.pid] = LiveSensorValue(
+                        pid = pidDef.pid,
+                        label = pidDef.shortLabel,
+                        value = numericVal,
+                        unit = pidDef.unit,
+                        min = pidDef.min,
+                        max = pidDef.max
+                    )
+                }
 
-                        val parsedAst = equationParser.parse(pidDef.equation)
-                        val numericVal = equationParser.evaluate(parsedAst, payloadBytes).toFloat()
-
-                        currentSnapshot[pidDef.pid] = LiveSensorValue(
-                            pid = pidDef.pid,
-                            label = pidDef.shortLabel,
-                            value = numericVal,
-                            unit = pidDef.unit,
-                            min = pidDef.min,
-                            max = pidDef.max
+                if (pollCycle % 6 == 0) {
+                    val atrv = elmEngine.sendCommandRaw("ATRV", 2000).getOrNull().orEmpty()
+                    elmEngine.parseAdapterVoltageVolts(atrv)?.let { v ->
+                        val batt = StandardPids.BATTERY_VOLTAGE
+                        currentSnapshot[batt.pid] = LiveSensorValue(
+                            pid = batt.pid,
+                            label = batt.shortLabel,
+                            value = v,
+                            unit = batt.unit,
+                            min = batt.min,
+                            max = batt.max
                         )
                     }
                 }
@@ -503,21 +508,22 @@ class PishkenerRepository(private val context: Context) {
                 if (now - lastStatsTick >= 1000) {
                     val elapsedSec = (now - lastStatsTick) / 1000f
                     val qps = if (elapsedSec > 0f) queryCounter / elapsedSec else 0f
-                    val avgRtt = if (queryCounter > 0) ((now - loopStartMs) / maxOf(1, pidsToPoll.size)).toLong() else 0L
+                    val avgRtt = if (queryCounter > 0) ((now - loopStartMs) / maxOf(1, queryCounter)).toLong() else 0L
                     val battV = currentSnapshot[StandardPids.BATTERY_VOLTAGE.pid]?.value?.let { String.format("%.1fV", it) }
                         ?: _connectionHealth.value.batteryVoltage
                     _connectionHealth.value = _connectionHealth.value.copy(
                         isSocketConnected = true,
-                        isEcuResponding = true,
+                        isEcuResponding = ecuHitsThisSecond > 0,
                         queriesPerSecond = qps,
                         roundTripTimeMs = avgRtt,
                         batteryVoltage = battV
                     )
                     queryCounter = 0
+                    ecuHitsThisSecond = 0
                     lastStatsTick = now
                 }
 
-                delay(50) // High-rate refresh loop
+                delay(75)
             }
 
             // Loop ended because the link dropped (not because polling was restarted/cancelled)
@@ -555,6 +561,9 @@ class PishkenerRepository(private val context: Context) {
     suspend fun runConnectionDiagnostic(): ObdConnectionHealth {
         val health = elmEngine.runDiagnosticCheck()
         _connectionHealth.value = health
+        if (health.isEcuResponding && (pollingJob == null || pollingJob?.isActive != true)) {
+            startPolling()
+        }
         return health
     }
 
@@ -751,7 +760,14 @@ class PishkenerRepository(private val context: Context) {
 
     suspend fun sendRawObdCommand(command: String): Result<String> = withContext(Dispatchers.IO) {
         blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
-        elmEngine.sendCommandRaw(command, 3000)
+        val trimmed = command.trim()
+        val timeout = when {
+            trimmed.equals("ATZ", ignoreCase = true) -> 3500L
+            trimmed.startsWith("01") || trimmed.startsWith("03") || trimmed.startsWith("04") ||
+                trimmed.startsWith("07") || trimmed.startsWith("09") -> 12_000L
+            else -> 4000L
+        }
+        elmEngine.sendCommandRaw(trimmed, timeout)
     }
 
     // AI Vehicle Health Analysis
@@ -825,8 +841,11 @@ class PishkenerRepository(private val context: Context) {
         if (currentTransport.isConnected) {
             val targetProtocol = resolveObdProtocol(selected.preferredProtocol)
             val targetHeader = if (selected.targetHeader.isNullOrBlank() || selected.targetHeader == "AUTO") null else selected.targetHeader
-            elmEngine.initializeAdapter(targetProtocol, targetHeader)
-            startPolling()
+            val initOk = elmEngine.initializeAdapter(targetProtocol, targetHeader).isSuccess
+            if (initOk) {
+                _connectionHealth.value = elmEngine.runDiagnosticCheck()
+                if (_connectionHealth.value.isEcuResponding) startPolling()
+            }
         }
         Result.success(selected)
     }
@@ -1056,7 +1075,10 @@ class PishkenerRepository(private val context: Context) {
         return listOf(
             "dtc", "trouble code", "error code", "fault code", "clear code", "scan code",
             "read code", "find code", "check engine", "mil", "mode 03", "mode 04", "mode 07",
-            "obd command", "elm327", "0100", "freeze frame", "read vin", "clear dtc"
+            "obd command", "elm327", "0100", "freeze frame", "read vin", "clear dtc",
+            "debug the car", "debug my car", "diagnose", "diagnosis", "what's wrong",
+            "whats wrong", "scan obd", "read sensor", "live data", "pid ", "rpm", "coolant",
+            "engine light", "codes", "obd-ii", "obd2", "ecu"
         ).any { t.contains(it) }
     }
 
@@ -1095,6 +1117,14 @@ class PishkenerRepository(private val context: Context) {
 
     private fun resolveObdProtocol(preferredProtocol: String?): ObdProtocol {
         val proto = preferredProtocol.orEmpty()
+        if (proto.isBlank() ||
+            proto.contains("automatic", ignoreCase = true) ||
+            proto.contains("ATSP0", ignoreCase = true) ||
+            proto.equals("AUTO", ignoreCase = true) ||
+            proto.equals("Standard OBD-II", ignoreCase = true)
+        ) {
+            return ObdProtocol.AUTO
+        }
         return when {
             proto.contains("CAN", ignoreCase = true) && proto.contains("29", ignoreCase = true) ->
                 ObdProtocol.ISO_15765_4_CAN_29_500

@@ -85,26 +85,7 @@ class WifiSocketTransport(
             out.write(cmd)
             out.flush()
 
-            val sb = java.lang.StringBuilder()
-            val startMs = System.currentTimeMillis()
-            val buffer = ByteArray(256)
-
-            while (System.currentTimeMillis() - startMs < timeoutMs) {
-                if (input.available() > 0) {
-                    val count = input.read(buffer)
-                    if (count > 0) {
-                        val chunk = String(buffer, 0, count, Charsets.US_ASCII)
-                        sb.append(chunk)
-                        if (sb.contains(">")) {
-                            break
-                        }
-                    }
-                } else {
-                    kotlinx.coroutines.delay(15)
-                }
-            }
-
-            val cleaned = sb.toString().replace(">", "").replace("\r", "\n").trim()
+            val cleaned = ObdStreamReader.readUntilPrompt(input, timeoutMs, rawCommand)
             Result.success(cleaned)
         } catch (e: Exception) {
             Result.failure(e)

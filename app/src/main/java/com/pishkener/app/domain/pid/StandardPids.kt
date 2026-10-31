@@ -202,6 +202,13 @@ object StandardPids {
         O2_VOLT_FRONT, O2_VOLT_REAR, BATTERY_VOLTAGE, FUEL_LEVEL, BAROMETRIC_PRESSURE
     )
 
+    /** Torque-style dashboard rotation: gauges read these PIDs, not the full OEM catalog. */
+    val GAUGE_POLL_PIDS = listOf(
+        RPM, SPEED, COOLANT_TEMP, THROTTLE_POS, ENGINE_LOAD,
+        MAF, MAP, STFT_B1, LTFT_B1, TIMING_ADVANCE, INTAKE_TEMP,
+        O2_VOLT_FRONT, O2_VOLT_REAR, BATTERY_VOLTAGE
+    )
+
     fun findByPid(pid: String): PidDefinition? {
         val clean = pid.uppercase().replace(" ", "")
         return ALL_STANDARD_PIDS.firstOrNull { it.pid == clean }

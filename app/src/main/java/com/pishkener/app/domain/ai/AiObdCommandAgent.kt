@@ -48,11 +48,9 @@ class AiObdCommandAgent(
         }
 
         val healthProbe = sendRawCommand("0100").getOrNull().orEmpty()
-        if (healthProbe.contains("UNABLE TO CONNECT", ignoreCase = true) ||
-            healthProbe.contains("NO DATA", ignoreCase = true) && healthProbe.length < 8
-        ) {
+        if (!elmEngine.isPositiveEcuResponse(healthProbe)) {
             onAssistantStatus(
-                "Adapter linked but ECU did not answer `0100`. Turn ignition ON (engine may be off), then retry."
+                "Adapter linked but ECU did not answer `0100` ($healthProbe). Ignition ON, wait for protocol search, then retry or run Link Diagnostic."
             )
         }
 
