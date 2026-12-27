@@ -3,18 +3,22 @@ package com.pishkener.app.domain.ai
 import com.pishkener.app.core.model.CarLogSummary
 import com.pishkener.app.core.model.LiveSensorValue
 import com.pishkener.app.core.model.MessageRole
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 data class ChatCitation(
     val title: String,
@@ -28,6 +32,8 @@ data class ChatMessage(
     val citations: List<ChatCitation> = emptyList(),
     val searchQueries: List<String> = emptyList(),
     val toolsUsed: List<String> = emptyList(),
+    val toolTrace: List<ToolTraceStep> = emptyList(),
+    val modelLabel: String = "",
     val isError: Boolean = false
 )
 
@@ -43,15 +49,13 @@ class MechanicChatAssistant(
     private val vehicleInfoProvider: () -> String = { "No Vehicle Selected" },
     private val obdLinkProvider: () -> String = { "Unknown" }
 ) {
-    private val fastProbeClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
+    private val standardClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    private val standardClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val activeCall = AtomicReference<Call?>(null)
 
     private val conversationHistory = mutableListOf<ChatMessage>()
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -60,27 +64,23 @@ class MechanicChatAssistant(
     private val _attachedLogs = MutableStateFlow<List<CarLogSummary>>(emptyList())
     val attachedLogs: StateFlow<List<CarLogSummary>> = _attachedLogs.asStateFlow()
 
+    private val _activeToolTrace = MutableStateFlow<List<ToolTraceStep>>(emptyList())
+    val activeToolTrace: StateFlow<List<ToolTraceStep>> = _activeToolTrace.asStateFlow()
+
+    private val _statusHint = MutableStateFlow<String?>(null)
+    val statusHint: StateFlow<String?> = _statusHint.asStateFlow()
+
+    var toolExecutor: AgentToolExecutor? = null
+
     var currentProvider: AiProvider = AiProvider.GEMINI
         private set
 
     private val providerKeys = mutableMapOf<AiProvider, String>()
-    private val providerModels = mutableMapOf<AiProvider, String>(
+    private val providerModels = mutableMapOf(
         AiProvider.GEMINI to AiProvider.GEMINI.defaultModelId,
         AiProvider.OPENAI to AiProvider.OPENAI.defaultModelId,
         AiProvider.ANTHROPIC to AiProvider.ANTHROPIC.defaultModelId
     )
-
-    fun setAttachedLogs(logs: List<CarLogSummary>) {
-        _attachedLogs.value = logs.distinctBy { it.sessionId }
-    }
-
-    fun removeAttachedLog(sessionId: Long) {
-        _attachedLogs.value = _attachedLogs.value.filterNot { it.sessionId == sessionId }
-    }
-
-    fun clearAttachedLogs() {
-        _attachedLogs.value = emptyList()
-    }
 
     @Volatile
     private var workingModelCache: String? = null
@@ -93,6 +93,20 @@ class MechanicChatAssistant(
 
     val activeProvider: AiProvider
         get() = currentProvider
+
+    var onMessagePersist: (suspend (role: MessageRole, text: String) -> Unit)? = null
+
+    fun setAttachedLogs(logs: List<CarLogSummary>) {
+        _attachedLogs.value = logs.distinctBy { it.sessionId }
+    }
+
+    fun removeAttachedLog(sessionId: Long) {
+        _attachedLogs.value = _attachedLogs.value.filterNot { it.sessionId == sessionId }
+    }
+
+    fun clearAttachedLogs() {
+        _attachedLogs.value = emptyList()
+    }
 
     fun setProvider(provider: AiProvider) {
         currentProvider = provider
@@ -115,9 +129,7 @@ class MechanicChatAssistant(
     fun setProviderModel(provider: AiProvider, modelId: String) {
         providerModels[provider] = modelId.trim().ifBlank { provider.defaultModelId }
         if (provider == AiProvider.GEMINI) {
-            GeminiModel.values().firstOrNull { it.modelId == modelId }?.let {
-                selectedModel = it
-            }
+            GeminiModel.values().firstOrNull { it.modelId == modelId }?.let { selectedModel = it }
         }
         workingModelCache = null
     }
@@ -126,9 +138,7 @@ class MechanicChatAssistant(
         return providerModels[provider] ?: provider.defaultModelId
     }
 
-    fun setApiKey(key: String) {
-        setProviderApiKey(currentProvider, key)
-    }
+    fun setApiKey(key: String) = setProviderApiKey(currentProvider, key)
 
     fun setModel(model: GeminiModel) {
         selectedModel = model
@@ -148,8 +158,6 @@ class MechanicChatAssistant(
 
     fun getHistory(): List<ChatMessage> = conversationHistory.toList()
 
-    var onMessagePersist: (suspend (role: MessageRole, text: String) -> Unit)? = null
-
     fun restoreHistory(history: List<ChatMessage>) {
         conversationHistory.clear()
         conversationHistory.addAll(history)
@@ -157,205 +165,253 @@ class MechanicChatAssistant(
     }
 
     fun clearHistory() {
+        cancelActiveTurn()
         conversationHistory.clear()
         _messages.value = emptyList()
+        _activeToolTrace.value = emptyList()
+        _statusHint.value = null
     }
 
-    /** Appends an assistant turn without calling the LLM (e.g. OBD agent status lines). */
+    fun cancelActiveTurn() {
+        activeCall.getAndSet(null)?.cancel()
+        _statusHint.value = null
+    }
+
     fun appendAssistantMessage(message: ChatMessage) {
         conversationHistory.add(message)
         _messages.value = conversationHistory.toList()
     }
 
     /**
-     * Builds a sanitized, strictly alternating turn sequence for stateless LLM APIs.
-     * Implements an Anchored Context Window:
-     * - Retains the foundational initial exchange (Turns 1 & 2: initial issue + initial plan).
-     * - Retains the most recent active dialogue turns leading up to the current query.
-     * - Enforces strict role alternation (merges consecutive identical roles) required by Gemini and Anthropic.
-     * - Guarantees the payload starts with a USER message and ends with a USER message.
+     * Anchored Context Window with strict USER/ASSISTANT alternation for stateless LLM APIs.
      */
     fun buildSanitizedContext(maxTurns: Int = 16): List<ChatMessage> {
         val nonError = conversationHistory.filter { !it.isError && it.text.isNotBlank() }
         if (nonError.isEmpty()) return emptyList()
 
-        // Step 1: Merge consecutive same-role messages so roles strictly alternate
         val alternating = mutableListOf<ChatMessage>()
         for (msg in nonError) {
             val last = alternating.lastOrNull()
             if (last != null && last.role == msg.role) {
-                alternating[alternating.lastIndex] = last.copy(
-                    text = "${last.text}\n\n${msg.text}"
-                )
+                alternating[alternating.lastIndex] = last.copy(text = "${last.text}\n\n${msg.text}")
             } else {
                 alternating.add(msg)
             }
         }
 
-        // Step 2: Ensure starts with USER
         while (alternating.isNotEmpty() && alternating.first().role != MessageRole.USER) {
             alternating.removeAt(0)
         }
-
-        // Step 3: Ensure ends with USER (the user's pending query)
         while (alternating.isNotEmpty() && alternating.last().role != MessageRole.USER) {
             alternating.removeAt(alternating.lastIndex)
         }
 
-        if (alternating.size <= maxTurns) {
-            return alternating
-        }
+        if (alternating.size <= maxTurns) return alternating
 
-        // Step 4: Anchored Context Window
-        // Preserve initial exchange (turn 1: user problem, turn 2: model diagnostic plan)
         val anchoredHead = alternating.take(2)
         val remainingBudget = maxTurns - 2
-        var tail = alternating.drop(2).takeLast(remainingBudget).toMutableList()
-
-        // Tail must end with USER
+        val tail = alternating.drop(2).takeLast(remainingBudget).toMutableList()
         while (tail.isNotEmpty() && tail.last().role != MessageRole.USER) {
             tail.removeAt(tail.lastIndex)
         }
-
-        // The head ends with ASSISTANT (if it was 2 items). The tail must therefore start with USER!
         if (anchoredHead.size == 2 && anchoredHead[1].role == MessageRole.ASSISTANT) {
             while (tail.isNotEmpty() && tail.first().role != MessageRole.USER) {
                 tail.removeAt(0)
             }
         }
-
         return (anchoredHead + tail).distinctBy { "${it.timestampMs}_${it.role}_${it.text.take(20)}" }
     }
 
-    private data class ChatAttempt(
-        val modelId: String,
-        val useGoogleSearch: Boolean,
-        val useFastTimeout: Boolean
-    )
-
-    private fun buildGeminiAttempts(): List<ChatAttempt> {
-        val primary = getProviderModel(AiProvider.GEMINI)
-        val list = mutableListOf<ChatAttempt>()
-
-        workingModelCache?.let { cached ->
-            if (enableGoogleSearch && cached == "gemini-2.5-flash") {
-                list.add(ChatAttempt(cached, useGoogleSearch = true, useFastTimeout = false))
-            }
-            list.add(ChatAttempt(cached, useGoogleSearch = false, useFastTimeout = false))
-        }
-
-        val isPreviewOrFrontier = primary.contains("3.8") || primary.contains("3.7") || primary.contains("argon")
-        if (enableGoogleSearch) {
-            list.add(ChatAttempt(primary, useGoogleSearch = true, useFastTimeout = isPreviewOrFrontier))
-            list.add(ChatAttempt("gemini-2.5-flash", useGoogleSearch = true, useFastTimeout = false))
-        } else {
-            list.add(ChatAttempt(primary, useGoogleSearch = false, useFastTimeout = isPreviewOrFrontier))
-        }
-
-        list.add(ChatAttempt("gemini-3.6-flash", useGoogleSearch = false, useFastTimeout = false))
-        list.add(ChatAttempt("gemini-3.5-flash", useGoogleSearch = false, useFastTimeout = false))
-        list.add(ChatAttempt("gemini-2.5-flash", useGoogleSearch = false, useFastTimeout = false))
-
-        return list.distinctBy { "${it.modelId}_${it.useGoogleSearch}" }
-    }
-
     suspend fun sendMessage(userText: String): Result<String> = withContext(Dispatchers.IO) {
-        val userMsg = ChatMessage(MessageRole.USER, userText)
+        val trimmed = userText.trim()
+        if (trimmed.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty message"))
+
+        val userMsg = ChatMessage(MessageRole.USER, trimmed)
         conversationHistory.add(userMsg)
         _messages.value = conversationHistory.toList()
-        onMessagePersist?.invoke(MessageRole.USER, userText)
+        onMessagePersist?.invoke(MessageRole.USER, trimmed)
+
+        _activeToolTrace.value = emptyList()
+        _statusHint.value = "Thinking..."
 
         val activeKey = getProviderApiKey(currentProvider)
         if (activeKey.isBlank()) {
-            val errText = "⚠️ ${currentProvider.displayName} API Key is not configured. Please tap 'Set Key' at the top right (or open Settings) to enter your ${currentProvider.displayName} API key."
-            val errMsg = ChatMessage(
-                role = MessageRole.ASSISTANT,
-                text = errText,
-                isError = true
+            _statusHint.value = null
+            return@withContext appendErrorAndFail(
+                "${currentProvider.displayName} API key is missing. Open the context button at the top right (or Settings) to add it."
             )
-            conversationHistory.add(errMsg)
-            _messages.value = conversationHistory.toList()
-            return@withContext Result.failure(IllegalStateException(errText))
         }
 
         val liveSensors = if (enableLiveTools) allSensorsProvider() else emptyMap()
         val dtcs = if (enableLiveTools) activeDtcProvider() else emptyList()
-
         val linkState = obdLinkProvider()
-        val ecuLive = linkState.contains("ECU live", ignoreCase = true)
-        val telemetryBlock = if (liveSensors.isNotEmpty()) {
-            liveSensors.values.joinToString("\n") { "- ${it.label} (PID ${it.pid}): ${it.value} ${it.unit}" }
-        } else if (ecuLive) {
-            "ECU connected but no live PIDs in this snapshot yet — use OBD agent commands (Mode 03 / PID reads) instead of guessing values."
-        } else {
-            "No live sensor stream ($linkState). Do NOT invent sensor values. Tell the user to Connect OBD and run Link Diagnostic, or approve OBD agent scans when the adapter is linked."
-        }
-
-        val dtcBlock = if (dtcs.isNotEmpty()) {
-            dtcs.joinToString(", ")
-        } else if (ecuLive) {
-            "None stored in session yet — offer Mode 03 scan via OBD agent if user asks for codes."
-        } else {
-            "None (adapter/ECU not ready)"
-        }
-
         val selectedLogs = _attachedLogs.value
-        val attachedLogsKnowledgeBlock = if (selectedLogs.isNotEmpty()) {
+
+        val systemInstruction = buildSystemInstruction(
+            linkState = linkState,
+            liveSensors = liveSensors,
+            dtcs = dtcs,
+            selectedLogs = selectedLogs
+        )
+
+        val trace = mutableListOf<ToolTraceStep>()
+        try {
+            val result = when (currentProvider) {
+                AiProvider.GEMINI -> runGeminiAgentLoop(activeKey, systemInstruction, trace, liveSensors.size, selectedLogs.size)
+                AiProvider.OPENAI -> runOpenAiAgentLoop(activeKey, systemInstruction, trace, liveSensors.size, selectedLogs.size)
+                AiProvider.ANTHROPIC -> runAnthropicAgentLoop(activeKey, systemInstruction, trace, liveSensors.size, selectedLogs.size)
+            }
+            result
+        } catch (ce: CancellationException) {
+            _statusHint.value = null
+            _activeToolTrace.value = emptyList()
+            throw ce
+        } finally {
+            activeCall.set(null)
+            _statusHint.value = null
+        }
+    }
+
+    private fun buildSystemInstruction(
+        linkState: String,
+        liveSensors: Map<String, LiveSensorValue>,
+        dtcs: List<String>,
+        selectedLogs: List<CarLogSummary>
+    ): String {
+        val telemetryBlock = if (liveSensors.isNotEmpty()) {
+            liveSensors.values.joinToString("\n") { "- ${it.label} (${it.pid}): ${it.value} ${it.unit}" }
+        } else {
+            "No live sensor stream ($linkState)."
+        }
+
+        val dtcBlock = if (dtcs.isNotEmpty()) dtcs.joinToString(", ") else "None stored in current session."
+        val logsBlock = if (selectedLogs.isNotEmpty()) {
             buildString {
-                appendLine("ATTACHED VEHICLE DIAGNOSTIC & TEST LOGS (${selectedLogs.size} log(s) selected by user for knowledge context):")
+                appendLine("ATTACHED LOGS (${selectedLogs.size}):")
                 selectedLogs.forEachIndexed { idx, log ->
-                    appendLine("--- LOG #${idx + 1} [Session ID: ${log.sessionId}] ---")
+                    appendLine("--- LOG #${idx + 1} [id=${log.sessionId}] ---")
                     appendLine(log.knowledgeReport)
                 }
             }
         } else {
-            "No historical test logs explicitly attached."
+            "No logs explicitly attached (call get_saved_logs if history would help)."
         }
 
-        val systemInstruction = """
-            You are Pishkener's AI Master Mechanic assistant in the vehicle cabin.
-            Active Vehicle Profile: ${vehicleInfoProvider()}
-            OBD Link Status: $linkState
-            Active Trouble Codes (DTCs): $dtcBlock
-            Real-Time OBD-II Telemetry Snapshot:
+        return """
+            You are Pishkener's concise, accurate Master Automotive Mechanic embedded in an Android OBD-II app.
+            Vehicle: ${vehicleInfoProvider()}
+            OBD Link: $linkState
+            Session DTCs: $dtcBlock
+            Current Snapshot:
             $telemetryBlock
 
-            $attachedLogsKnowledgeBlock
+            $logsBlock
 
-            CRITICAL RULES:
-            1. Never invent live sensor values. When ECU is live, reason from telemetry and OBD command results shown in chat.
-            2. You ARE embedded in Pishkener with ELM327 tools: for DTC/PID/debug requests the app runs an OBD command agent (user approves each command). Never say you cannot access the OBD port — instead guide Connect → Link Diagnostic → approve scans.
-            3. Ground answers on the vehicle profile, attached logs, link status, telemetry, DTCs, and any OBD command output already in the conversation.
-            4. When logs are attached, reference dates, drive-test steps, DTCs, and sensor readings from those logs.
-            5. Provide OEM specs, pinouts, and step-by-step checks when relevant.
-            6. Use rich Markdown (headings, lists, tables, code blocks for hex).
-            7. Interpret ELM327 results the app executed; do not pretend to run commands that never ran.
+            Rules:
+            - Be direct, practical, and technically accurate. Skip filler intros.
+            - Use tools whenever live telemetry, DTC scans, vehicle specs, saved logs, or ELM327 commands will ground your answer.
+            - Never invent live sensor values. If the adapter is offline, state that clearly and offer actionable checks.
+            - Never send destructive/write/clear commands unnecessarily; if the user explicitly asks to clear codes (Mode 04) or run a reset, invoke execute_obd_command (the app handles safety approval).
+            - Format answers with clean Markdown (short headings, crisp lists, compact tables, fenced code blocks for hex/commands).
         """.trimIndent()
+    }
 
-        when (currentProvider) {
-            AiProvider.GEMINI -> sendGeminiChatMessage(activeKey, systemInstruction, liveSensors.size, selectedLogs.size)
-            AiProvider.OPENAI -> sendOpenAiCompatibleChatMessage(
-                provider = AiProvider.OPENAI,
-                baseUrl = "https://api.openai.com/v1",
-                apiKey = activeKey,
-                modelsToTry = listOf(getProviderModel(AiProvider.OPENAI)),
-                systemInstruction = systemInstruction,
-                liveSensorCount = liveSensors.size,
-                attachedLogsCount = selectedLogs.size
+    private suspend fun executeToolCall(
+        name: String,
+        args: JSONObject,
+        trace: MutableList<ToolTraceStep>
+    ): String {
+        val executor = toolExecutor ?: return JSONObject().put("error", "Live tools disabled").toString()
+        val cmd = if (name == AgenticTools.TOOL_RUN_OBD) AgenticTools.normalizeCommand(args.optString("command")) else null
+        val stepId = UUID.randomUUID().toString()
+        val label = AgenticTools.displayLabel(name, args)
+        val step = ToolTraceStep(
+            id = stepId,
+            toolName = name,
+            label = label,
+            commandHex = cmd,
+            status = ToolStepStatus.RUNNING
+        )
+        trace.add(step)
+        _activeToolTrace.value = trace.toList()
+        _statusHint.value = label
+
+        val t0 = System.nanoTime()
+        val (outputJson, status, rawResp) = try {
+            when (name) {
+                AgenticTools.TOOL_VEHICLE_PROFILE -> Triple(executor.getVehicleProfileJson(), ToolStepStatus.SUCCEEDED, null)
+                AgenticTools.TOOL_LIVE_TELEMETRY -> Triple(executor.getLiveTelemetryJson(), ToolStepStatus.SUCCEEDED, null)
+                AgenticTools.TOOL_READ_DTCS -> Triple(executor.readDtcsJson(), ToolStepStatus.SUCCEEDED, null)
+                AgenticTools.TOOL_SAVED_LOGS -> {
+                    val limit = args.optInt("limit", 5).coerceIn(1, 10)
+                    Triple(executor.getSavedLogsJson(limit), ToolStepStatus.SUCCEEDED, null)
+                }
+                AgenticTools.TOOL_RUN_OBD -> {
+                    val command = cmd.orEmpty()
+                    val purpose = args.optString("purpose", "OBD command").ifBlank { "OBD command" }
+                    val isReadOnly = AgenticTools.isReadOnlyObdCommand(command)
+                    if (command.isBlank()) {
+                        Triple(JSONObject().put("error", "Empty command").toString(), ToolStepStatus.FAILED, null)
+                    } else {
+                        val res = executor.executeObdCommand(command, purpose, isReadOnly)
+                        if (res.isSuccess) {
+                            val reply = res.getOrThrow()
+                            Triple(
+                                JSONObject().put("command", command).put("response", reply).put("ok", true).toString(),
+                                ToolStepStatus.SUCCEEDED,
+                                reply
+                            )
+                        } else {
+                            val msg = res.exceptionOrNull()?.message ?: "Command declined or failed"
+                            val declined = msg.contains("declined", ignoreCase = true) || msg.contains("skipped", ignoreCase = true)
+                            Triple(
+                                JSONObject().put("command", command).put("error", msg).put("ok", false).toString(),
+                                if (declined) ToolStepStatus.SKIPPED else ToolStepStatus.FAILED,
+                                msg
+                            )
+                        }
+                    }
+                }
+                else -> Triple(JSONObject().put("error", "Unknown tool: $name").toString(), ToolStepStatus.FAILED, null)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Triple(JSONObject().put("error", e.message ?: "Tool error").toString(), ToolStepStatus.FAILED, e.message)
+        }
+
+        val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+        val idx = trace.indexOfFirst { it.id == stepId }
+        if (idx >= 0) {
+            trace[idx] = step.copy(
+                status = status,
+                rawResponse = rawResp,
+                detail = if (rawResp != null) rawResp.take(120) else outputJson.take(120),
+                durationMs = elapsedMs
             )
-            AiProvider.ANTHROPIC -> sendAnthropicChatMessage(
-                apiKey = activeKey,
-                modelsToTry = listOf(getProviderModel(AiProvider.ANTHROPIC)),
-                systemInstruction = systemInstruction,
-                liveSensorCount = liveSensors.size,
-                attachedLogsCount = selectedLogs.size
-            )
+            _activeToolTrace.value = trace.toList()
+        }
+        return outputJson
+    }
+
+    private fun executeHttp(request: Request): Pair<Boolean, Pair<Int, String>> {
+        val call = standardClient.newCall(request)
+        activeCall.set(call)
+        call.execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            return resp.isSuccessful to (resp.code to body)
         }
     }
 
-    private suspend fun sendGeminiChatMessage(
+    private fun geminiCandidateModels(): List<String> {
+        val primary = getProviderModel(AiProvider.GEMINI)
+        return listOfNotNull(workingModelCache, primary, "gemini-2.5-flash", "gemini-2.0-flash").distinct()
+    }
+
+    private suspend fun runGeminiAgentLoop(
         key: String,
         systemInstruction: String,
+        trace: MutableList<ToolTraceStep>,
         liveSensorCount: Int,
         attachedLogsCount: Int
     ): Result<String> {
@@ -368,320 +424,381 @@ class MechanicChatAssistant(
             })
         }
 
-        val attempts = buildGeminiAttempts()
-        var lastErrorMsg = "Unable to reach Gemini API"
+        val useTools = enableLiveTools && toolExecutor != null
+        val models = geminiCandidateModels()
+        var lastError = "Unable to reach Gemini API"
 
-        for (attempt in attempts) {
-            try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/${attempt.modelId}:generateContent?key=$key"
+        for (modelId in models) {
+            val workingContents = JSONArray(contents.toString())
+            var iteration = 0
+            var succeeded = false
+            val maxIterations = if (useTools) 6 else 1
 
-                val rootJson = JSONObject().apply {
-                    put("contents", contents)
-                    put("systemInstruction", JSONObject().apply {
-                        put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
-                    })
-                    put("generationConfig", JSONObject().apply {
-                        put("temperature", 0.5)
-                    })
-                    if (attempt.useGoogleSearch) {
-                        put("tools", JSONArray().apply {
-                            put(JSONObject().put("googleSearch", JSONObject()))
-                        })
+            while (iteration < maxIterations) {
+                iteration++
+                _statusHint.value = if (iteration == 1) "Thinking..." else "Analyzing tool output..."
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
+
+                val root = JSONObject().apply {
+                    put("contents", workingContents)
+                    put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))))
+                    put("generationConfig", JSONObject().put("temperature", 0.4))
+                    if (useTools) {
+                        put("tools", JSONArray().put(JSONObject().put("functionDeclarations", AgenticTools.geminiFunctionDeclarations())))
+                    } else if (enableGoogleSearch) {
+                        put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject())))
                     }
                 }
 
-                val request = Request.Builder()
-                    .url(url)
-                    .post(rootJson.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-
-                val client = if (attempt.useFastTimeout) fastProbeClient else standardClient
-                val response = client.newCall(request).execute()
-                val body = response.body?.string() ?: ""
-
-                if (!response.isSuccessful) {
-                    val errDetail = try {
-                        JSONObject(body).optJSONObject("error")?.optString("message") ?: "HTTP ${response.code}"
-                    } catch (_: Exception) {
-                        "HTTP ${response.code}"
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .post(root.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                    val (ok, codeAndBody) = executeHttp(req)
+                    val (code, body) = codeAndBody
+                    if (!ok) {
+                        lastError = runCatching {
+                            "$modelId: " + (JSONObject(body).optJSONObject("error")?.optString("message") ?: "HTTP $code")
+                        }.getOrDefault("$modelId: HTTP $code")
+                        break
                     }
-                    lastErrorMsg = "${attempt.modelId}: $errDetail"
-                    continue
-                }
 
-                val jsonResp = JSONObject(body)
-                val candidates = jsonResp.optJSONArray("candidates")
-                if (candidates == null || candidates.length() == 0) {
-                    lastErrorMsg = "${attempt.modelId}: Empty response candidates"
-                    continue
-                }
-
-                val candidate = candidates.getJSONObject(0)
-                val parts = candidate.getJSONObject("content").getJSONArray("parts")
-
-                var replyText = ""
-                for (i in 0 until parts.length()) {
-                    val part = parts.getJSONObject(i)
-                    if (part.has("text")) {
-                        replyText += part.getString("text")
+                    val respJson = JSONObject(body)
+                    val candidate = respJson.optJSONArray("candidates")?.optJSONObject(0)
+                    if (candidate == null) {
+                        lastError = "$modelId: Empty response"
+                        break
                     }
-                }
+                    val contentObj = candidate.optJSONObject("content") ?: break
+                    val parts = contentObj.optJSONArray("parts") ?: break
 
-                if (replyText.isBlank()) {
-                    lastErrorMsg = "${attempt.modelId}: Blank text response"
-                    continue
-                }
-
-                val citations = mutableListOf<ChatCitation>()
-                val searchQueries = mutableListOf<String>()
-                val toolsUsed = mutableListOf<String>()
-
-                toolsUsed.add("Gemini • ${attempt.modelId}")
-                if (liveSensorCount > 0) {
-                    toolsUsed.add("live_telemetry ($liveSensorCount PIDs)")
-                }
-                if (attachedLogsCount > 0) {
-                    toolsUsed.add("car_logs ($attachedLogsCount attached)")
-                }
-
-                if (candidate.has("groundingMetadata")) {
-                    val gMeta = candidate.getJSONObject("groundingMetadata")
-                    if (gMeta.has("webSearchQueries")) {
-                        val qArr = gMeta.getJSONArray("webSearchQueries")
-                        for (qi in 0 until qArr.length()) {
-                            searchQueries.add(qArr.getString(qi))
+                    val fnCalls = mutableListOf<Pair<String, JSONObject>>()
+                    val textBuilder = StringBuilder()
+                    for (i in 0 until parts.length()) {
+                        val part = parts.optJSONObject(i) ?: continue
+                        if (part.has("functionCall")) {
+                            val fc = part.getJSONObject("functionCall")
+                            fnCalls.add(fc.optString("name") to (fc.optJSONObject("args") ?: JSONObject()))
+                        } else if (part.has("text")) {
+                            textBuilder.append(part.getString("text"))
                         }
                     }
-                    if (gMeta.has("groundingChunks")) {
-                        val cArr = gMeta.getJSONArray("groundingChunks")
-                        for (ci in 0 until cArr.length()) {
-                            val cObj = cArr.getJSONObject(ci)
-                            if (cObj.has("web")) {
-                                val webObj = cObj.getJSONObject("web")
-                                val uri = webObj.optString("uri", "")
-                                val title = webObj.optString("title", uri)
-                                if (uri.isNotBlank()) {
-                                    citations.add(ChatCitation(title, uri))
-                                }
-                            }
+
+                    if (fnCalls.isNotEmpty() && iteration < maxIterations) {
+                        // Append model's functionCall turn verbatim
+                        workingContents.put(contentObj)
+                        val responseParts = JSONArray()
+                        for ((fnName, fnArgs) in fnCalls) {
+                            val outputStr = executeToolCall(fnName, fnArgs, trace)
+                            val parsedObj = runCatching { JSONObject(outputStr) }
+                                .getOrElse { JSONObject().put("result", outputStr) }
+                            responseParts.put(
+                                JSONObject().put(
+                                    "functionResponse",
+                                    JSONObject()
+                                        .put("name", fnName)
+                                        .put("response", parsedObj)
+                                )
+                            )
                         }
+                        workingContents.put(JSONObject().put("role", "user").put("parts", responseParts))
+                        continue
                     }
+
+                    val replyText = textBuilder.toString().trim()
+                    if (replyText.isBlank()) {
+                        lastError = "$modelId: Blank reply"
+                        break
+                    }
+
+                    workingModelCache = modelId
+                    val (citations, searchQueries) = extractGeminiGrounding(candidate)
+                    val toolsSummary = buildToolsSummary("Gemini · $modelId", trace, liveSensorCount, attachedLogsCount)
+                    finalizeAssistantMessage(
+                        text = replyText,
+                        modelLabel = modelId,
+                        citations = citations,
+                        searchQueries = searchQueries,
+                        toolsUsed = toolsSummary,
+                        toolTrace = trace.toList()
+                    )
+                    succeeded = true
+                    return Result.success(replyText)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    lastError = "$modelId: ${e.message ?: e.javaClass.simpleName}"
+                    break
                 }
-
-                workingModelCache = attempt.modelId
-
-                val assistantMsg = ChatMessage(
-                    role = MessageRole.ASSISTANT,
-                    text = replyText.trim(),
-                    citations = citations,
-                    searchQueries = searchQueries,
-                    toolsUsed = toolsUsed
-                )
-                conversationHistory.add(assistantMsg)
-                _messages.value = conversationHistory.toList()
-                onMessagePersist?.invoke(MessageRole.ASSISTANT, replyText.trim())
-                return Result.success(replyText)
-            } catch (e: Exception) {
-                lastErrorMsg = "${attempt.modelId}: ${e.message ?: e.javaClass.simpleName}"
             }
+            if (succeeded) break
         }
 
-        return appendErrorAndFail("Gemini API Error: $lastErrorMsg")
+        return appendErrorAndFail("Gemini error: $lastError")
     }
 
-    private suspend fun sendOpenAiCompatibleChatMessage(
-        provider: AiProvider,
-        baseUrl: String,
+    private fun extractGeminiGrounding(candidate: JSONObject): Pair<List<ChatCitation>, List<String>> {
+        val citations = mutableListOf<ChatCitation>()
+        val queries = mutableListOf<String>()
+        val gMeta = candidate.optJSONObject("groundingMetadata") ?: return citations to queries
+        gMeta.optJSONArray("webSearchQueries")?.let { arr ->
+            for (i in 0 until arr.length()) queries.add(arr.optString(i))
+        }
+        gMeta.optJSONArray("groundingChunks")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val web = arr.optJSONObject(i)?.optJSONObject("web") ?: continue
+                val uri = web.optString("uri", "")
+                if (uri.isNotBlank()) citations.add(ChatCitation(web.optString("title", uri), uri))
+            }
+        }
+        return citations to queries
+    }
+
+    private suspend fun runOpenAiAgentLoop(
         apiKey: String,
-        modelsToTry: List<String>,
         systemInstruction: String,
+        trace: MutableList<ToolTraceStep>,
         liveSensorCount: Int,
         attachedLogsCount: Int
     ): Result<String> {
-        val contextTurns = buildSanitizedContext()
+        val modelId = getProviderModel(AiProvider.OPENAI)
+        val useTools = enableLiveTools && toolExecutor != null
         val messagesArr = JSONArray().apply {
-            put(JSONObject().apply {
-                put("role", "system")
-                put("content", systemInstruction)
-            })
-            for (msg in contextTurns) {
-                put(JSONObject().apply {
-                    put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
-                    put("content", msg.text)
-                })
+            put(JSONObject().put("role", "system").put("content", systemInstruction))
+            for (msg in buildSanitizedContext()) {
+                put(JSONObject().put("role", if (msg.role == MessageRole.USER) "user" else "assistant").put("content", msg.text))
             }
         }
 
-        val url = "${baseUrl.trimEnd('/')}/chat/completions"
-        var lastErrorMsg = "Unable to reach ${provider.displayName} API"
+        val url = "https://api.openai.com/v1/chat/completions"
+        val maxIterations = if (useTools) 6 else 1
+        var lastError = "Unable to reach OpenAI API"
 
-        for (modelId in modelsToTry) {
+        for (iteration in 1..maxIterations) {
+            _statusHint.value = if (iteration == 1) "Thinking..." else "Analyzing tool output..."
+            val root = JSONObject().apply {
+                put("model", modelId)
+                put("messages", messagesArr)
+                if (!modelId.startsWith("o1") && !modelId.startsWith("o3")) put("temperature", 0.4)
+                if (useTools) put("tools", AgenticTools.openAiTools())
+            }
             try {
-                val rootJson = JSONObject().apply {
-                    put("model", modelId)
-                    put("messages", messagesArr)
-                    if (!modelId.startsWith("o1") && !modelId.startsWith("o3")) {
-                        put("temperature", 0.5)
-                    }
-                }
-
-                val request = Request.Builder()
+                val req = Request.Builder()
                     .url(url)
                     .addHeader("Authorization", "Bearer $apiKey")
                     .addHeader("Content-Type", "application/json")
-                    .post(rootJson.toString().toRequestBody("application/json".toMediaType()))
+                    .post(root.toString().toRequestBody("application/json".toMediaType()))
                     .build()
+                val (ok, codeAndBody) = executeHttp(req)
+                val (code, body) = codeAndBody
+                if (!ok) {
+                    lastError = runCatching {
+                        "$modelId: " + (JSONObject(body).optJSONObject("error")?.optString("message") ?: "HTTP $code")
+                    }.getOrDefault("$modelId: HTTP $code")
+                    break
+                }
 
-                val response = standardClient.newCall(request).execute()
-                val body = response.body?.string() ?: ""
+                val messageObj = JSONObject(body).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                if (messageObj == null) {
+                    lastError = "$modelId: Empty choices"
+                    break
+                }
 
-                if (!response.isSuccessful) {
-                    val errDetail = runCatching {
-                        JSONObject(body).optJSONObject("error")?.optString("message") ?: "HTTP ${response.code}"
-                    }.getOrDefault("HTTP ${response.code}")
-                    lastErrorMsg = "$modelId: $errDetail"
+                val toolCalls = messageObj.optJSONArray("tool_calls")
+                if (toolCalls != null && toolCalls.length() > 0 && iteration < maxIterations) {
+                    messagesArr.put(messageObj)
+                    for (i in 0 until toolCalls.length()) {
+                        val tc = toolCalls.getJSONObject(i)
+                        val callId = tc.optString("id")
+                        val fnObj = tc.getJSONObject("function")
+                        val fnName = fnObj.optString("name")
+                        val args = runCatching { JSONObject(fnObj.optString("arguments", "{}")) }.getOrDefault(JSONObject())
+                        val outJson = executeToolCall(fnName, args, trace)
+                        messagesArr.put(
+                            JSONObject()
+                                .put("role", "tool")
+                                .put("tool_call_id", callId)
+                                .put("content", outJson)
+                        )
+                    }
                     continue
                 }
 
-                val jsonResp = JSONObject(body)
-                val choices = jsonResp.optJSONArray("choices")
-                if (choices == null || choices.length() == 0) {
-                    lastErrorMsg = "$modelId: Empty choices array"
-                    continue
-                }
-
-                val replyText = choices.getJSONObject(0)
-                    .optJSONObject("message")
-                    ?.optString("content", "")
-                    ?.trim()
-                    ?: ""
-
+                val replyText = messageObj.optString("content", "").trim()
                 if (replyText.isBlank()) {
-                    lastErrorMsg = "$modelId: Blank message content"
-                    continue
+                    lastError = "$modelId: Blank message"
+                    break
                 }
-
                 workingModelCache = modelId
-                val toolsUsed = mutableListOf("${provider.shortName} • $modelId")
-                if (liveSensorCount > 0) toolsUsed.add("live_telemetry ($liveSensorCount PIDs)")
-                if (attachedLogsCount > 0) toolsUsed.add("car_logs ($attachedLogsCount attached)")
-
-                val assistantMsg = ChatMessage(
-                    role = MessageRole.ASSISTANT,
+                finalizeAssistantMessage(
                     text = replyText,
-                    toolsUsed = toolsUsed
+                    modelLabel = modelId,
+                    toolsUsed = buildToolsSummary("OpenAI · $modelId", trace, liveSensorCount, attachedLogsCount),
+                    toolTrace = trace.toList()
                 )
-                conversationHistory.add(assistantMsg)
-                _messages.value = conversationHistory.toList()
-                onMessagePersist?.invoke(MessageRole.ASSISTANT, replyText.trim())
                 return Result.success(replyText)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
-                lastErrorMsg = "$modelId: ${e.message ?: e.javaClass.simpleName}"
+                lastError = "$modelId: ${e.message ?: e.javaClass.simpleName}"
+                break
             }
         }
-
-        return appendErrorAndFail("${provider.displayName} API Error: $lastErrorMsg")
+        return appendErrorAndFail("OpenAI error: $lastError")
     }
 
-    private suspend fun sendAnthropicChatMessage(
+    private suspend fun runAnthropicAgentLoop(
         apiKey: String,
-        modelsToTry: List<String>,
         systemInstruction: String,
+        trace: MutableList<ToolTraceStep>,
         liveSensorCount: Int,
         attachedLogsCount: Int
     ): Result<String> {
-        val contextTurns = buildSanitizedContext()
-        val messagesArr = JSONArray()
-        for (msg in contextTurns) {
-            messagesArr.put(JSONObject().apply {
-                put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
-                put("content", msg.text)
-            })
+        val modelId = getProviderModel(AiProvider.ANTHROPIC)
+        val useTools = enableLiveTools && toolExecutor != null
+        val messagesArr = JSONArray().apply {
+            for (msg in buildSanitizedContext()) {
+                put(JSONObject().put("role", if (msg.role == MessageRole.USER) "user" else "assistant").put("content", msg.text))
+            }
         }
 
         val url = "https://api.anthropic.com/v1/messages"
-        var lastErrorMsg = "Unable to reach Anthropic Claude API"
+        val maxIterations = if (useTools) 6 else 1
+        var lastError = "Unable to reach Anthropic API"
 
-        for (modelId in modelsToTry) {
+        for (iteration in 1..maxIterations) {
+            _statusHint.value = if (iteration == 1) "Thinking..." else "Analyzing tool output..."
+            val root = JSONObject().apply {
+                put("model", modelId)
+                put("max_tokens", 4096)
+                put("system", systemInstruction)
+                put("messages", messagesArr)
+                put("temperature", 0.4)
+                if (useTools) put("tools", AgenticTools.anthropicTools())
+            }
             try {
-                val rootJson = JSONObject().apply {
-                    put("model", modelId)
-                    put("max_tokens", 4096)
-                    put("system", systemInstruction)
-                    put("messages", messagesArr)
-                    put("temperature", 0.5)
-                }
-
-                val request = Request.Builder()
+                val req = Request.Builder()
                     .url(url)
                     .addHeader("x-api-key", apiKey)
                     .addHeader("anthropic-version", "2023-06-01")
                     .addHeader("Content-Type", "application/json")
-                    .post(rootJson.toString().toRequestBody("application/json".toMediaType()))
+                    .post(root.toString().toRequestBody("application/json".toMediaType()))
                     .build()
-
-                val response = standardClient.newCall(request).execute()
-                val body = response.body?.string() ?: ""
-
-                if (!response.isSuccessful) {
-                    val errDetail = runCatching {
-                        JSONObject(body).optJSONObject("error")?.optString("message") ?: "HTTP ${response.code}"
-                    }.getOrDefault("HTTP ${response.code}")
-                    lastErrorMsg = "$modelId: $errDetail"
-                    continue
+                val (ok, codeAndBody) = executeHttp(req)
+                val (code, body) = codeAndBody
+                if (!ok) {
+                    lastError = runCatching {
+                        "$modelId: " + (JSONObject(body).optJSONObject("error")?.optString("message") ?: "HTTP $code")
+                    }.getOrDefault("$modelId: HTTP $code")
+                    break
                 }
 
-                val jsonResp = JSONObject(body)
-                val contentArr = jsonResp.optJSONArray("content")
-                if (contentArr == null || contentArr.length() == 0) {
-                    lastErrorMsg = "$modelId: Empty content array"
-                    continue
+                val contentArr = JSONObject(body).optJSONArray("content")
+                if (contentArr == null) {
+                    lastError = "$modelId: Empty content"
+                    break
                 }
 
-                val sb = StringBuilder()
+                val toolUses = mutableListOf<Triple<String, String, JSONObject>>()
+                val textBuilder = StringBuilder()
                 for (i in 0 until contentArr.length()) {
-                    val block = contentArr.getJSONObject(i)
-                    if (block.optString("type") == "text") {
-                        sb.append(block.optString("text"))
+                    val block = contentArr.optJSONObject(i) ?: continue
+                    when (block.optString("type")) {
+                        "tool_use" -> toolUses.add(
+                            Triple(
+                                block.optString("id"),
+                                block.optString("name"),
+                                block.optJSONObject("input") ?: JSONObject()
+                            )
+                        )
+                        "text" -> textBuilder.append(block.optString("text"))
                     }
                 }
-                val replyText = sb.toString().trim()
-                if (replyText.isBlank()) {
-                    lastErrorMsg = "$modelId: Blank text response"
+
+                if (toolUses.isNotEmpty() && iteration < maxIterations) {
+                    messagesArr.put(JSONObject().put("role", "assistant").put("content", contentArr))
+                    val resultsArr = JSONArray()
+                    for ((id, name, input) in toolUses) {
+                        val outJson = executeToolCall(name, input, trace)
+                        resultsArr.put(
+                            JSONObject()
+                                .put("type", "tool_result")
+                                .put("tool_use_id", id)
+                                .put("content", outJson)
+                        )
+                    }
+                    messagesArr.put(JSONObject().put("role", "user").put("content", resultsArr))
                     continue
                 }
 
+                val replyText = textBuilder.toString().trim()
+                if (replyText.isBlank()) {
+                    lastError = "$modelId: Blank reply"
+                    break
+                }
                 workingModelCache = modelId
-                val toolsUsed = mutableListOf("Anthropic • $modelId")
-                if (liveSensorCount > 0) toolsUsed.add("live_telemetry ($liveSensorCount PIDs)")
-                if (attachedLogsCount > 0) toolsUsed.add("car_logs ($attachedLogsCount attached)")
-
-                val assistantMsg = ChatMessage(
-                    role = MessageRole.ASSISTANT,
+                finalizeAssistantMessage(
                     text = replyText,
-                    toolsUsed = toolsUsed
+                    modelLabel = modelId,
+                    toolsUsed = buildToolsSummary("Anthropic · $modelId", trace, liveSensorCount, attachedLogsCount),
+                    toolTrace = trace.toList()
                 )
-                conversationHistory.add(assistantMsg)
-                _messages.value = conversationHistory.toList()
-                onMessagePersist?.invoke(MessageRole.ASSISTANT, replyText.trim())
                 return Result.success(replyText)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
-                lastErrorMsg = "$modelId: ${e.message ?: e.javaClass.simpleName}"
+                lastError = "$modelId: ${e.message ?: e.javaClass.simpleName}"
+                break
             }
         }
+        return appendErrorAndFail("Anthropic error: $lastError")
+    }
 
-        return appendErrorAndFail("Anthropic Claude API Error: $lastErrorMsg")
+    private fun buildToolsSummary(
+        engineLabel: String,
+        trace: List<ToolTraceStep>,
+        liveSensorCount: Int,
+        attachedLogsCount: Int
+    ): List<String> = buildList {
+        add(engineLabel)
+        if (trace.isNotEmpty()) add("${trace.size} tool step${if (trace.size == 1) "" else "s"}")
+        if (liveSensorCount > 0) add("$liveSensorCount live PIDs")
+        if (attachedLogsCount > 0) add("$attachedLogsCount log${if (attachedLogsCount == 1) "" else "s"}")
+    }
+
+    private suspend fun finalizeAssistantMessage(
+        text: String,
+        modelLabel: String,
+        citations: List<ChatCitation> = emptyList(),
+        searchQueries: List<String> = emptyList(),
+        toolsUsed: List<String> = emptyList(),
+        toolTrace: List<ToolTraceStep> = emptyList()
+    ) {
+        val msg = ChatMessage(
+            role = MessageRole.ASSISTANT,
+            text = text,
+            citations = citations,
+            searchQueries = searchQueries,
+            toolsUsed = toolsUsed,
+            toolTrace = toolTrace,
+            modelLabel = modelLabel
+        )
+        conversationHistory.add(msg)
+        _messages.value = conversationHistory.toList()
+        _activeToolTrace.value = emptyList()
+        onMessagePersist?.invoke(MessageRole.ASSISTANT, text)
     }
 
     private fun appendErrorAndFail(errorMessage: String): Result<String> {
-        val failText = "⚠️ $errorMessage"
         val failMsg = ChatMessage(
             role = MessageRole.ASSISTANT,
-            text = failText,
+            text = errorMessage,
             isError = true
         )
         conversationHistory.add(failMsg)
         _messages.value = conversationHistory.toList()
-        return Result.failure(IllegalStateException(failText))
+        _activeToolTrace.value = emptyList()
+        return Result.failure(IllegalStateException(errorMessage))
     }
 }

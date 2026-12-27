@@ -56,20 +56,28 @@ import com.pishkener.app.domain.drivetest.DriveTestState
 import com.pishkener.app.domain.drivetest.DriveTestStateMachine
 import com.pishkener.app.domain.drivetest.DriveTestStatus
 import com.pishkener.app.domain.drivetest.DriveTestTelemetryInput
+import com.pishkener.app.core.model.PollingFocus
+import com.pishkener.app.core.model.PollingProfile
+import com.pishkener.app.domain.ai.AgentToolExecutor
+import com.pishkener.app.domain.ai.AgenticTools
 import com.pishkener.app.domain.ai.AiObdCommandAgent
 import com.pishkener.app.domain.ai.PendingAiObdCommand
 import com.pishkener.app.domain.obd.Elm327Engine
 import com.pishkener.app.domain.obd.ObdProtocol
 import com.pishkener.app.domain.obd.StandardObdSupportResult
 import com.pishkener.app.domain.obd.TorqueStandardObdCatalog
-import kotlinx.coroutines.CompletableDeferred
 import com.pishkener.app.domain.pid.DtcDatabase
+import com.pishkener.app.domain.pid.ExpressionNode
 import com.pishkener.app.domain.pid.PidEquationParser
 import com.pishkener.app.domain.pid.StandardPids
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import com.pishkener.app.service.PishkenerObdService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,11 +87,17 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -92,24 +106,45 @@ class PishkenerRepository(private val context: Context) {
 
     private val db = PishkenerDatabase.getInstance(context)
     val preferences = AppPreferences(context)
-    private val scope = CoroutineScope(Dispatchers.IO + Job())
-    private val limitedDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val pollDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val connectionMutex = Mutex()
 
-    // Hardware transport & ELM327 Engine - initialized from user preferences (defaults to Bluetooth SPP)
-    var currentTransport: ObdTransport = createTransport(preferences.transportType.value, preferences.deviceAddress.value)
+    // Hardware transport & ELM327 Engine
+    @Volatile
+    var currentTransport: ObdTransport = createTransport(preferences.transportType.value)
         private set
+    @Volatile
     private var elmEngine = Elm327Engine(currentTransport)
     val equationParser = PidEquationParser()
 
-    // State flows
-    val connectionState: StateFlow<ObdConnectionState>
-        get() = currentTransport.connectionState
+    // Pre-compiled AST cache so live polling never tokenizes/parses equations repeatedly
+    private val compiledAstCache: Map<String, ExpressionNode> = StandardPids.ALL_STANDARD_PIDS.associate {
+        it.pid to equationParser.parse(it.equation)
+    }
+
+    // Single owned connection StateFlow (never goes stale when transport changes!)
+    private val _connectionState = MutableStateFlow<ObdConnectionState>(ObdConnectionState.Disconnected)
+    val connectionState: StateFlow<ObdConnectionState> = _connectionState.asStateFlow()
+    private var transportStateJob: Job? = null
+    private var connectJob: Job? = null
+    private var reconnectJob: Job? = null
+    @Volatile
+    private var userWantsConnected = false
 
     private val _connectionHealth = MutableStateFlow(ObdConnectionHealth())
     val connectionHealth: StateFlow<ObdConnectionHealth> = _connectionHealth.asStateFlow()
 
     private val _liveSensors = MutableStateFlow<Map<String, LiveSensorValue>>(emptyMap())
     val liveSensors: StateFlow<Map<String, LiveSensorValue>> = _liveSensors.asStateFlow()
+
+    // Live sparkline ring buffers (last 48 samples per PID)
+    private val waveformBuffers = mutableMapOf<String, ArrayDeque<Float>>()
+    private val _sensorWaveforms = MutableStateFlow<Map<String, List<Float>>>(emptyMap())
+    val sensorWaveforms: StateFlow<Map<String, List<Float>>> = _sensorWaveforms.asStateFlow()
+
+    @Volatile
+    private var activePollingFocus: PollingFocus = PollingFocus.DASHBOARD_DRIVE
 
     private val _activeVehicle = MutableStateFlow<VehicleEntity?>(null)
     val activeVehicle: StateFlow<VehicleEntity?> = _activeVehicle.asStateFlow()
@@ -150,10 +185,10 @@ class PishkenerRepository(private val context: Context) {
         obdLinkProvider = {
             val health = _connectionHealth.value
             when {
-                !currentTransport.isConnected -> "Adapter not connected (tap Connect on dashboard)"
-                health.isEcuResponding -> "ECU live — ${health.protocolName}, ${"%.1f".format(health.queriesPerSecond)} cmds/s"
-                health.isSocketConnected -> "Adapter linked but ECU silent — run Link Diagnostic, ignition ON"
-                else -> "Unknown link state"
+                !currentTransport.isConnected -> "Offline (adapter not connected)"
+                health.isEcuResponding -> "ECU live · ${health.protocolName} · ${health.batteryVoltage} · ${"%.1f".format(health.queriesPerSecond)} q/s"
+                health.isSocketConnected -> "Adapter linked, ECU silent (ignition ON required)"
+                else -> "Offline"
             }
         }
     )
@@ -166,12 +201,11 @@ class PishkenerRepository(private val context: Context) {
     private val _tuningSuitability = MutableStateFlow<TuningSuitability?>(null)
     val tuningSuitability: StateFlow<TuningSuitability?> = _tuningSuitability.asStateFlow()
 
-    // Drive Test state machine - every change is mirrored into SQLite so the test survives restarts
+    // Drive Test state machine
     private val persistDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val driveJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val _driveTestSaveError = MutableStateFlow<String?>(null)
-    /** Non-null when the finished drive test could not be written to the log history. */
     val driveTestSaveError: StateFlow<String?> = _driveTestSaveError.asStateFlow()
 
     val driveTestMachine: DriveTestStateMachine = DriveTestStateMachine(
@@ -199,8 +233,11 @@ class PishkenerRepository(private val context: Context) {
     private val telemetryQueue = ConcurrentLinkedQueue<TelemetryPointEntity>()
     private var pollingJob: Job? = null
     private var flushJob: Job? = null
+    private val MAX_WAVEFORM_SAMPLES = 48
 
     init {
+        attachTransportStateObserver(currentTransport)
+
         // Load stored multi-provider AI API keys, models, and active provider preferences
         AiProvider.values().forEach { provider ->
             val key = preferences.getApiKeyForProvider(provider)
@@ -217,9 +254,9 @@ class PishkenerRepository(private val context: Context) {
         val activeProv = preferences.aiProvider.value
         geminiService.setProvider(activeProv)
         chatAssistant.setProvider(activeProv)
-
         chatAssistant.enableGoogleSearch = preferences.googleSearchEnabled.value
         chatAssistant.enableLiveTools = preferences.liveToolsEnabled.value
+        chatAssistant.toolExecutor = buildAgentToolExecutor()
 
         chatAssistant.onMessagePersist = { role, text ->
             scope.launch {
@@ -238,11 +275,16 @@ class PishkenerRepository(private val context: Context) {
             }
         }
 
-        // Load default vehicle profile (without running automatic library check)
+        // Seed defaults safely and reconcile active vehicle with Room DB truth
         scope.launch {
             VehicleDatabaseSeeder.seedDefaults(db)
-            val defaultVehicle = db.vehicleDao().getDefaultVehicle()
+            val all = db.vehicleDao().getAllVehiclesSync()
+            val defaultVehicle = db.vehicleDao().getDefaultVehicle() ?: all.firstOrNull()?.also {
+                db.vehicleDao().setDefaultVehicle(it.id)
+            }
             _activeVehicle.value = defaultVehicle
+            preferences.saveHasConfiguredCarProfile(all.isNotEmpty())
+
             restoreDriveTestProgress()
             refreshAvailableCarLogs()
 
@@ -260,115 +302,350 @@ class PishkenerRepository(private val context: Context) {
                 }
             }
 
-            // Start telemetry background batch flusher (every 2000 ms)
             startTelemetryFlushLoop()
         }
     }
 
-    private fun createTransport(type: TransportType, param: String = ""): ObdTransport {
+    private fun buildAgentToolExecutor(): AgentToolExecutor = AgentToolExecutor(
+        getVehicleProfileJson = {
+            val v = _activeVehicle.value ?: db.vehicleDao().getDefaultVehicle()
+            if (v == null) {
+                JSONObject().put("error", "No vehicle profile configured").toString()
+            } else {
+                val counts = getCommandCountsForVehicle(v.id)
+                JSONObject()
+                    .put("vehicle", "${v.year} ${v.make} ${v.model} ${v.trim}")
+                    .put("engine", v.engineCode)
+                    .put("displacementL", v.engineDisplacementLiters)
+                    .put("fuelType", v.fuelType)
+                    .put("protocol", v.preferredProtocol ?: "AUTO")
+                    .put("targetHeader", v.targetHeader ?: "AUTO")
+                    .put("standardCommands", counts.first)
+                    .put("oemCommands", counts.second)
+                    .put("notes", v.notes.orEmpty())
+                    .toString()
+            }
+        },
+        getLiveTelemetryJson = {
+            val health = _connectionHealth.value
+            val sensors = _liveSensors.value
+            val sensorsObj = JSONObject()
+            sensors.values.forEach { s ->
+                sensorsObj.put(s.label, "${if (s.value == s.value.toInt().toFloat()) s.value.toInt() else String.format(Locale.US, "%.2f", s.value)} ${s.unit}")
+            }
+            JSONObject()
+                .put("connected", currentTransport.isConnected)
+                .put("ecuResponding", health.isEcuResponding)
+                .put("protocol", health.protocolName)
+                .put("batteryVoltage", health.batteryVoltage)
+                .put("pollRateQps", String.format(Locale.US, "%.1f", health.queriesPerSecond))
+                .put("pollMode", health.pollModeLabel)
+                .put("sensors", sensorsObj)
+                .toString()
+        },
+        readDtcsJson = {
+            if (currentTransport.isConnected && _connectionHealth.value.isEcuResponding && !driveTestMachine.state.value.isInProgress) {
+                val dtcs = scanDiagnosticTroubleCodes()
+                val arr = JSONArray()
+                dtcs.forEach {
+                    arr.put(
+                        JSONObject()
+                            .put("code", it.dtcCode)
+                            .put("state", it.state.name)
+                            .put("title", it.standardTitle)
+                            .put("severity", it.severityLevel.name)
+                    )
+                }
+                JSONObject().put("source", "live_ecu").put("count", dtcs.size).put("dtcs", arr).toString()
+            } else {
+                val latestId = _activeSession.value?.id ?: db.scanSessionDao().getAllSessionsSync().firstOrNull()?.id
+                val cached = if (latestId != null) db.dtcDao().getDtcsForSessionSync(latestId) else emptyList()
+                val arr = JSONArray()
+                cached.forEach {
+                    arr.put(
+                        JSONObject()
+                            .put("code", it.dtcCode)
+                            .put("state", it.state.name)
+                            .put("title", it.standardTitle)
+                            .put("severity", it.severityLevel.name)
+                    )
+                }
+                JSONObject().put("source", "saved_session").put("connected", currentTransport.isConnected).put("count", cached.size).put("dtcs", arr).toString()
+            }
+        },
+        getSavedLogsJson = { limit ->
+            val logs = refreshAvailableCarLogs().take(limit)
+            val arr = JSONArray()
+            logs.forEach { log ->
+                arr.put(
+                    JSONObject()
+                        .put("sessionId", log.sessionId)
+                        .put("date", log.formattedDate)
+                        .put("vehicle", log.carDisplayTitle)
+                        .put("type", log.testTypeLabel)
+                        .put("dtcs", JSONArray(log.dtcCodes))
+                        .put("telemetry", log.telemetrySummary)
+                        .put("driveTestScore", log.driveTestScore)
+                )
+            }
+            JSONObject().put("count", logs.size).put("logs", arr).toString()
+        },
+        executeObdCommand = { cmd, purpose, isReadOnly ->
+            if (!currentTransport.isConnected) {
+                return@AgentToolExecutor Result.failure(IllegalStateException("OBD adapter not connected"))
+            }
+            if (driveTestMachine.state.value.isInProgress) {
+                return@AgentToolExecutor Result.failure(IllegalStateException("Drive test is in progress"))
+            }
+            val needsApproval = !isReadOnly || !preferences.autoRunReadOnlyAiTools.value
+            if (needsApproval) {
+                _pendingAiObdCommand.value = PendingAiObdCommand(
+                    command = cmd,
+                    purpose = purpose,
+                    attemptIndex = 1,
+                    maxAttempts = 1
+                )
+                val deferred = CompletableDeferred<Boolean>()
+                obdApprovalDeferred = deferred
+                val approved = deferred.await()
+                _pendingAiObdCommand.value = null
+                obdApprovalDeferred = null
+                if (!approved) {
+                    return@AgentToolExecutor Result.failure(IllegalStateException("Command $cmd declined by user"))
+                }
+            }
+            sendRawObdCommand(cmd)
+        },
+        autoRunReadOnlyProvider = { preferences.autoRunReadOnlyAiTools.value }
+    )
+
+    private fun attachTransportStateObserver(transport: ObdTransport) {
+        transportStateJob?.cancel()
+        transportStateJob = scope.launch {
+            transport.connectionState.collect { st ->
+                _connectionState.value = st
+                if (st is ObdConnectionState.Error && userWantsConnected && pollingJob?.isActive != true) {
+                    scheduleAutoReconnect(st.message)
+                }
+            }
+        }
+    }
+
+    private fun createTransport(type: TransportType): ObdTransport {
         return when (type) {
             TransportType.BLUETOOTH_SPP -> BluetoothSppTransport(context)
             TransportType.BLE_UART -> BleUartTransport(context)
             TransportType.USB_SERIAL -> UsbSerialTransport(context)
-            TransportType.WIFI_TCP -> {
-                val host = preferences.wifiHost.value
-                val port = preferences.wifiPort.value
-                WifiSocketTransport(defaultHost = host, defaultPort = port)
-            }
+            TransportType.WIFI_TCP -> WifiSocketTransport(
+                defaultHost = preferences.wifiHost.value,
+                defaultPort = preferences.wifiPort.value
+            )
             TransportType.MOCK -> MockObdTransport()
         }
+    }
+
+    fun setActivePollingFocus(focus: PollingFocus) {
+        activePollingFocus = focus
     }
 
     fun setTransport(type: TransportType, param: String = "") {
         preferences.saveTransportType(type)
         if (param.isNotBlank()) preferences.saveDeviceAddress(param)
         driveTestMachine.pauseTest("Adapter type changed")
+        userWantsConnected = false
+        reconnectJob?.cancel()
+        connectJob?.cancel()
+        scope.launch {
+            connectionMutex.withLock {
+                stopPolling()
+                PishkenerObdService.stopService(context)
+                currentTransport.disconnect()
+                val next = createTransport(type)
+                currentTransport = next
+                elmEngine = Elm327Engine(next)
+                _connectionHealth.value = ObdConnectionHealth()
+                _liveSensors.value = emptyMap()
+                clearWaveforms()
+                attachTransportStateObserver(next)
+                _connectionState.value = ObdConnectionState.Disconnected
+            }
+        }
+    }
+
+    fun cancelConnect() {
+        userWantsConnected = false
+        reconnectJob?.cancel()
+        connectJob?.cancel()
+        connectJob = null
         scope.launch {
             stopPolling()
             currentTransport.disconnect()
-            currentTransport = createTransport(type, param)
-            elmEngine = Elm327Engine(currentTransport)
+            PishkenerObdService.stopService(context)
             _connectionHealth.value = ObdConnectionHealth()
+            _connectionState.value = ObdConnectionState.Disconnected
         }
     }
 
     suspend fun connect(targetAddress: String = ""): Result<Unit> {
-        val addressToUse = if (targetAddress.isNotBlank()) {
-            targetAddress
-        } else {
-            preferences.deviceAddress.value
+        userWantsConnected = true
+        reconnectJob?.cancel()
+
+        // Wait cleanly if a previous connect attempt is winding down
+        if (connectionMutex.isLocked) {
+            return Result.failure(IllegalStateException("Connection already in progress"))
         }
 
-        val res = currentTransport.connect(addressToUse)
-        if (res.isSuccess) {
+        val job = scope.launch { } // placeholder superseded below
+        job.cancel()
+
+        val deferred = CompletableDeferred<Result<Unit>>()
+        connectJob = scope.launch {
+            val result = performConnect(targetAddress)
+            deferred.complete(result)
+        }
+        return deferred.await()
+    }
+
+    private suspend fun performConnect(targetAddress: String): Result<Unit> = connectionMutex.withLock {
+        try {
+            stopPolling()
+            val addressToUse = targetAddress.ifBlank { preferences.deviceAddress.value }
+            val transportRes = currentTransport.connect(addressToUse)
+            if (transportRes.isFailure) {
+                userWantsConnected = false
+                val msg = transportRes.exceptionOrNull()?.message ?: "Adapter not reachable"
+                _connectionHealth.value = ObdConnectionHealth(isSocketConnected = false, lastError = msg)
+                if (_connectionState.value !is ObdConnectionState.Error) {
+                    _connectionState.value = ObdConnectionState.Error(msg)
+                }
+                return@withLock Result.failure(transportRes.exceptionOrNull() ?: IllegalStateException(msg))
+            }
+
+            _connectionState.value = ObdConnectionState.Connecting("Handshaking ELM327...", targetLabel = "ECU Init")
             val vehicle = _activeVehicle.value
             val targetProtocol = resolveObdProtocol(vehicle?.preferredProtocol)
-            val targetHeader = if (vehicle?.targetHeader.isNullOrBlank() || vehicle?.targetHeader == "AUTO") null else vehicle?.targetHeader
-            val initRes = elmEngine.initializeAdapter(
-                targetProtocol = targetProtocol,
-                customHeader = targetHeader
+            val targetHeader = vehicle?.targetHeader?.takeIf { it.isNotBlank() && !it.equals("AUTO", ignoreCase = true) }
+
+            val initRes = elmEngine.initializeAdapter(targetProtocol, targetHeader)
+            if (initRes.isFailure) {
+                // Physical socket opened, but device is NOT responding as ELM327 -> disconnect cleanly!
+                val errMsg = initRes.exceptionOrNull()?.message ?: "Device is not responding as an ELM327 adapter"
+                currentTransport.disconnect()
+                userWantsConnected = false
+                _connectionHealth.value = ObdConnectionHealth(isSocketConnected = false, lastError = errMsg)
+                _connectionState.value = ObdConnectionState.Error(errMsg)
+                return@withLock Result.failure(IllegalStateException(errMsg))
+            }
+
+            val health = initRes.getOrThrow()
+            _connectionHealth.value = health
+
+            val adapterLabel = if (currentTransport.transportType == TransportType.MOCK) {
+                "Demo Simulator (CAN)"
+            } else {
+                elmEngine.detectedAdapterVersion.ifBlank { currentTransport.transportType.name }
+            }
+            _connectionState.value = ObdConnectionState.Connected(
+                transport = currentTransport.transportType,
+                adapterName = adapterLabel,
+                protocolName = health.protocolName,
+                isEcuResponding = health.isEcuResponding
             )
-            if (initRes.isSuccess) {
+
+            // Run safe non-destructive vehicle custom init commands (if any)
+            if (health.isEcuResponding) {
                 vehicle?.customInitCommands?.lines()?.forEach { line ->
                     val trimmed = line.trim()
                     if (trimmed.isBlank()) return@forEach
                     if (trimmed.contains("686AF1", ignoreCase = true)) return@forEach
-                    if (trimmed.startsWith("ATZ", ignoreCase = true) || trimmed.startsWith("AT Z", ignoreCase = true)) {
-                        return@forEach
-                    }
-                    if (trimmed.startsWith("ATSP", ignoreCase = true) && !trimmed.equals("ATSP0", ignoreCase = true)) {
-                        return@forEach
-                    }
-                    if (trimmed.startsWith("ATIB", ignoreCase = true)) return@forEach
-                    if (trimmed.startsWith("ATSH", ignoreCase = true)) return@forEach
-                    elmEngine.sendCommandRaw(trimmed, 2000)
+                    if (trimmed.startsWith("ATZ", ignoreCase = true) || trimmed.startsWith("AT Z", ignoreCase = true)) return@forEach
+                    if (trimmed.startsWith("ATSP", ignoreCase = true) && !trimmed.equals("ATSP0", ignoreCase = true)) return@forEach
+                    if (trimmed.startsWith("ATIB", ignoreCase = true) || trimmed.startsWith("ATSH", ignoreCase = true)) return@forEach
+                    elmEngine.sendCommandRaw(trimmed, 800L)
                 }
+            }
 
-                _connectionHealth.value = elmEngine.runDiagnosticCheck()
-                val dt = driveTestMachine.state.value
-                val resumeSession = if (dt.isInProgress && dt.scanSessionId > 0) {
-                    db.scanSessionDao().getSessionById(dt.scanSessionId)
-                } else null
-                if (resumeSession != null) {
-                    _activeSession.value = resumeSession
-                } else {
-                    startNewSession()
-                }
-                if (_connectionHealth.value.isEcuResponding) {
-                    startPolling()
-                }
-            } else {
-                _connectionHealth.value = _connectionHealth.value.copy(
-                    isSocketConnected = true,
-                    adapterVersion = elmEngine.detectedAdapterVersion,
-                    isEcuResponding = false,
-                    lastError = initRes.exceptionOrNull()?.message
-                )
+            val dt = driveTestMachine.state.value
+            val resumeSession = if (dt.isInProgress && dt.scanSessionId > 0) {
+                db.scanSessionDao().getSessionById(dt.scanSessionId)
+            } else null
+            if (resumeSession != null) {
+                _activeSession.value = resumeSession
+            } else if (health.isEcuResponding) {
+                startNewSession()
             }
-            return if (initRes.isSuccess && _connectionHealth.value.isEcuResponding) {
+
+            PishkenerObdService.startService(context)
+            if (health.isEcuResponding) {
+                startPolling()
                 Result.success(Unit)
-            } else if (res.isSuccess) {
-                Result.failure(initRes.exceptionOrNull() ?: IllegalStateException(_connectionHealth.value.lastError ?: "ECU not responding"))
             } else {
-                res
+                Result.failure(IllegalStateException(health.lastError ?: "Adapter linked — turn ignition ON to reach ECU"))
             }
-        } else {
-            _connectionHealth.value = _connectionHealth.value.copy(
-                isSocketConnected = false,
-                lastError = res.exceptionOrNull()?.message
-            )
+        } catch (ce: CancellationException) {
+            currentTransport.disconnect()
+            _connectionHealth.value = ObdConnectionHealth()
+            _connectionState.value = ObdConnectionState.Disconnected
+            throw ce
         }
-        return res
+    }
+
+    private fun scheduleAutoReconnect(reason: String) {
+        if (reconnectJob?.isActive == true || !userWantsConnected) return
+        if (currentTransport.transportType == TransportType.MOCK) return
+        reconnectJob = scope.launch {
+            val backoffs = listOf(1_500L, 3_000L, 6_000L)
+            for ((idx, waitMs) in backoffs.withIndex()) {
+                if (!userWantsConnected || currentTransport.isConnected) return@launch
+                _connectionState.value = ObdConnectionState.Connecting(
+                    "Reconnecting (${idx + 1}/${backoffs.size})...",
+                    targetLabel = reason
+                )
+                delay(waitMs)
+                if (!userWantsConnected || currentTransport.isConnected) return@launch
+                val res = performConnect("")
+                if (res.isSuccess) return@launch
+            }
+            userWantsConnected = false
+            _connectionState.value = ObdConnectionState.Error("Link lost after 3 reconnect attempts")
+        }
     }
 
     suspend fun disconnect() {
+        userWantsConnected = false
+        reconnectJob?.cancel()
+        connectJob?.cancel()
         driveTestMachine.pauseTest("OBD adapter disconnected")
-        stopPolling()
-        currentTransport.disconnect()
-        _connectionHealth.value = ObdConnectionHealth()
-        _liveSensors.value = emptyMap()
-        _activeSession.value?.let { s ->
-            if (s.id > 0) db.scanSessionDao().updateSession(s.copy(endTimeMs = System.currentTimeMillis()))
+        connectionMutex.withLock {
+            stopPolling()
+            PishkenerObdService.stopService(context)
+            currentTransport.disconnect()
+            _connectionHealth.value = ObdConnectionHealth()
+            _connectionState.value = ObdConnectionState.Disconnected
+            _liveSensors.value = emptyMap()
+            clearWaveforms()
+            _activeSession.value?.let { s ->
+                if (s.id > 0) db.scanSessionDao().updateSession(s.copy(endTimeMs = System.currentTimeMillis()))
+            }
+        }
+    }
+
+    private fun clearWaveforms() {
+        synchronized(waveformBuffers) { waveformBuffers.clear() }
+        _sensorWaveforms.value = emptyMap()
+    }
+
+    private fun appendWaveformSample(pid: String, value: Float) {
+        synchronized(waveformBuffers) {
+            val dq = waveformBuffers.getOrPut(pid) { ArrayDeque(MAX_WAVEFORM_SAMPLES) }
+            if (dq.size >= MAX_WAVEFORM_SAMPLES) dq.removeFirst()
+            dq.addLast(value)
+        }
+    }
+
+    private fun snapshotWaveforms(): Map<String, List<Float>> {
+        return synchronized(waveformBuffers) {
+            waveformBuffers.mapValues { (_, dq) -> dq.toList() }
         }
     }
 
@@ -378,8 +655,8 @@ class PishkenerRepository(private val context: Context) {
             vehicleId = vehicle.id,
             startTimeMs = System.currentTimeMillis(),
             sessionType = sessionType,
-            adapterName = if (currentTransport.isConnected) elmEngine.detectedAdapterVersion else "OBD-II Adapter (Offline/Bench)",
-            protocolUsed = vehicle.preferredProtocol ?: elmEngine.currentProtocol.description
+            adapterName = if (currentTransport.isConnected) elmEngine.detectedAdapterVersion else "OBD-II Adapter",
+            protocolUsed = elmEngine.detectedProtocolName.ifBlank { vehicle.preferredProtocol ?: "OBD-II" }
         )
         val id = db.scanSessionDao().insertSession(session)
         _activeSession.value = session.copy(id = id)
@@ -396,142 +673,247 @@ class PishkenerRepository(private val context: Context) {
         return startNewSession(defaultType)
     }
 
+    private fun filterSupported(pids: List<PidDefinition>): List<PidDefinition> {
+        val sup = elmEngine.supportedPids
+        if (sup.isEmpty()) return pids
+        val filtered = pids.filter { it.pid in sup }
+        return filtered.ifEmpty { pids }
+    }
+
     private fun startPolling() {
         pollingJob?.cancel()
-        pollingJob = scope.launch(limitedDispatcher) {
-            // Torque polls dashboard PIDs in rotation — not every LIVE_PID row in the library each loop.
-            val gaugePids = StandardPids.GAUGE_POLL_PIDS
-            var rotateIndex = 0
+        pollingJob = scope.launch(pollDispatcher) {
             var pollCycle = 0
-
             var lastDriveTestTick = System.currentTimeMillis()
-            var queryCounter = 0
             var lastStatsTick = System.currentTimeMillis()
-            var ecuHitsThisSecond = 0
+            var queryCounter = 0
+            var ecuHitsInWindow = 0
+            var rttSumMs = 0L
+            var rttCount = 0
+            var droppedFrames = 0
+            var multiPidFailures = 0
+
+            val fastBase = filterSupported(StandardPids.FAST_POLL_PIDS)
+            val medBase = filterSupported(StandardPids.MEDIUM_POLL_PIDS)
+            val slowBase = filterSupported(StandardPids.SLOW_POLL_PIDS)
+            var medIndex = 0
+            var slowIndex = 0
+            var lastTelemetryEmitMs = 0L
 
             while (isActive && currentTransport.isConnected) {
-                val currentSnapshot = _liveSensors.value.toMutableMap()
-                val loopStartMs = System.currentTimeMillis()
-                val batchSize = 4
-                val batch = (0 until batchSize).map { gaugePids[(rotateIndex + it) % gaugePids.size] }
-                rotateIndex = (rotateIndex + batchSize) % gaugePids.size
+                val profile = preferences.pollingProfile.value
+                val timeoutMs = profile.liveTimeoutMs
+                val allowMultiPid = profile.allowMultiPid && elmEngine.supportsMultiPid && multiPidFailures < 3
+                val focus = activePollingFocus
                 pollCycle++
 
-                for (pidDef in batch) {
-                    val cmd = "${pidDef.mode}${pidDef.pid}"
-                    val timeout = if (pidDef.pid == StandardPids.RPM.pid || pidDef.pid == StandardPids.SPEED.pid) {
-                        3500L
-                    } else {
-                        2500L
-                    }
-                    val response = elmEngine.sendCommandRaw(cmd, timeout).getOrNull() ?: continue
-                    queryCounter++
-                    val payloadBytes = elmEngine.extractPidPayloadBytes(response, pidDef.mode, pidDef.pid)
-                    if (payloadBytes.isEmpty()) continue
-                    ecuHitsThisSecond++
-                    val parsedAst = equationParser.parse(pidDef.equation)
-                    val numericVal = equationParser.evaluate(parsedAst, payloadBytes).toFloat()
-                    currentSnapshot[pidDef.pid] = LiveSensorValue(
-                        pid = pidDef.pid,
-                        label = pidDef.shortLabel,
-                        value = numericVal,
-                        unit = pidDef.unit,
-                        min = pidDef.min,
-                        max = pidDef.max
-                    )
+                val currentSnapshot = _liveSensors.value.toMutableMap()
+
+                // Select fast-tier PIDs based on active screen focus
+                val fastTargets = when (focus) {
+                    PollingFocus.HUD -> filterSupported(listOf(StandardPids.SPEED, StandardPids.RPM, StandardPids.ENGINE_LOAD))
+                    PollingFocus.DASHBOARD_FUEL_AIR -> filterSupported(listOf(StandardPids.STFT_B1, StandardPids.LTFT_B1, StandardPids.MAF, StandardPids.O2_VOLT_FRONT))
+                    PollingFocus.DRIVE_TEST -> filterSupported(listOf(StandardPids.RPM, StandardPids.SPEED, StandardPids.THROTTLE_POS, StandardPids.STFT_B1))
+                    PollingFocus.BACKGROUND -> filterSupported(listOf(StandardPids.RPM, StandardPids.SPEED))
+                    else -> fastBase
                 }
 
-                if (pollCycle % 6 == 0) {
-                    val atrv = elmEngine.sendCommandRaw("ATRV", 2000).getOrNull().orEmpty()
-                    elmEngine.parseAdapterVoltageVolts(atrv)?.let { v ->
-                        val batt = StandardPids.BATTERY_VOLTAGE
-                        currentSnapshot[batt.pid] = LiveSensorValue(
-                            pid = batt.pid,
-                            label = batt.shortLabel,
-                            value = v,
-                            unit = batt.unit,
-                            min = batt.min,
-                            max = batt.max
+                // 1. Poll FAST tier (single CAN multi-PID frame when supported!)
+                if (allowMultiPid && fastTargets.size >= 2) {
+                    val multiCmd = elmEngine.buildMultiPidCommand(fastTargets)
+                    val resp = elmEngine.sendCommandRaw(multiCmd, timeoutMs).getOrNull()
+                    queryCounter++
+                    rttSumMs += elmEngine.lastCommandRttMs
+                    rttCount++
+                    val parsedMap = if (resp != null) elmEngine.parseMultiPidPayload(resp, fastTargets) else emptyMap()
+                    if (parsedMap.isNotEmpty()) {
+                        multiPidFailures = 0
+                        for (pidDef in fastTargets) {
+                            val bytes = parsedMap[pidDef.pid] ?: continue
+                            val valFloat = evaluatePid(pidDef, bytes) ?: continue
+                            ecuHitsInWindow++
+                            updateSensorMap(currentSnapshot, pidDef, valFloat)
+                        }
+                        _liveSensors.value = currentSnapshot.toMap()
+                    } else {
+                        multiPidFailures++
+                        droppedFrames++
+                    }
+                } else {
+                    for (pidDef in fastTargets) {
+                        if (!isActive || !currentTransport.isConnected) break
+                        val cmd = elmEngine.buildSinglePidCommand(pidDef)
+                        val resp = elmEngine.sendCommandRaw(cmd, timeoutMs).getOrNull()
+                        queryCounter++
+                        rttSumMs += elmEngine.lastCommandRttMs
+                        rttCount++
+                        val bytes = if (resp != null) elmEngine.extractPidPayloadBytes(resp, pidDef.mode, pidDef.pid) else emptyList()
+                        val valFloat = if (bytes.isNotEmpty()) evaluatePid(pidDef, bytes) else null
+                        if (valFloat != null) {
+                            ecuHitsInWindow++
+                            updateSensorMap(currentSnapshot, pidDef, valFloat)
+                            _liveSensors.value = currentSnapshot.toMap()
+                        } else {
+                            droppedFrames++
+                        }
+                    }
+                }
+
+                // 2. Poll 1 MEDIUM-tier PID every 3rd cycle (keeps fast tier blazing)
+                if (pollCycle % 3 == 0 && medBase.isNotEmpty() && isActive && currentTransport.isConnected) {
+                    val pidDef = medBase[medIndex % medBase.size]
+                    medIndex++
+                    val cmd = elmEngine.buildSinglePidCommand(pidDef)
+                    val resp = elmEngine.sendCommandRaw(cmd, timeoutMs).getOrNull()
+                    queryCounter++
+                    rttSumMs += elmEngine.lastCommandRttMs
+                    rttCount++
+                    val bytes = if (resp != null) elmEngine.extractPidPayloadBytes(resp, pidDef.mode, pidDef.pid) else emptyList()
+                    val valFloat = if (bytes.isNotEmpty()) evaluatePid(pidDef, bytes) else null
+                    if (valFloat != null) {
+                        ecuHitsInWindow++
+                        updateSensorMap(currentSnapshot, pidDef, valFloat)
+                        _liveSensors.value = currentSnapshot.toMap()
+                    }
+                }
+
+                // 3. Poll 1 SLOW-tier PID every 8th cycle, or ATRV every 24th cycle
+                if (pollCycle % 8 == 0 && isActive && currentTransport.isConnected) {
+                    if (pollCycle % 24 == 0) {
+                        val atrv = elmEngine.sendCommandRaw("ATRV", 650L).getOrNull().orEmpty()
+                        queryCounter++
+                        elmEngine.parseAdapterVoltageVolts(atrv)?.let { v ->
+                            val batt = StandardPids.BATTERY_VOLTAGE
+                            updateSensorMap(currentSnapshot, batt, v)
+                            _liveSensors.value = currentSnapshot.toMap()
+                        }
+                    } else if (slowBase.isNotEmpty()) {
+                        val pidDef = slowBase[slowIndex % slowBase.size]
+                        slowIndex++
+                        val cmd = elmEngine.buildSinglePidCommand(pidDef)
+                        val resp = elmEngine.sendCommandRaw(cmd, timeoutMs).getOrNull()
+                        queryCounter++
+                        val bytes = if (resp != null) elmEngine.extractPidPayloadBytes(resp, pidDef.mode, pidDef.pid) else emptyList()
+                        val valFloat = if (bytes.isNotEmpty()) evaluatePid(pidDef, bytes) else null
+                        if (valFloat != null) {
+                            ecuHitsInWindow++
+                            updateSensorMap(currentSnapshot, pidDef, valFloat)
+                            _liveSensors.value = currentSnapshot.toMap()
+                        }
+                    }
+                }
+
+                val now = System.currentTimeMillis()
+                // Refresh waveform snapshots ~6x/sec for smooth sparklines without excess allocations
+                if (now - lastTelemetryEmitMs >= 160L && currentSnapshot.isNotEmpty()) {
+                    lastTelemetryEmitMs = now
+                    _sensorWaveforms.value = snapshotWaveforms()
+
+                    val sId = _activeSession.value?.id ?: 0L
+                    if (sId > 0) {
+                        telemetryQueue.add(
+                            TelemetryPointEntity(
+                                sessionId = sId,
+                                speedKph = currentSnapshot[StandardPids.SPEED.pid]?.value ?: 0f,
+                                engineRpm = currentSnapshot[StandardPids.RPM.pid]?.value ?: 0f,
+                                coolantTempC = currentSnapshot[StandardPids.COOLANT_TEMP.pid]?.value ?: 0f,
+                                throttlePositionPct = currentSnapshot[StandardPids.THROTTLE_POS.pid]?.value ?: 0f,
+                                calculatedLoadPct = currentSnapshot[StandardPids.ENGINE_LOAD.pid]?.value ?: 0f,
+                                mafAirflowGps = currentSnapshot[StandardPids.MAF.pid]?.value,
+                                mapPressureKpa = currentSnapshot[StandardPids.MAP.pid]?.value,
+                                stftB1 = currentSnapshot[StandardPids.STFT_B1.pid]?.value,
+                                ltftB1 = currentSnapshot[StandardPids.LTFT_B1.pid]?.value,
+                                o2VoltageFront = currentSnapshot[StandardPids.O2_VOLT_FRONT.pid]?.value,
+                                batteryVoltage = currentSnapshot[StandardPids.BATTERY_VOLTAGE.pid]?.value ?: 0f,
+                                customPidsJson = "{}"
+                            )
                         )
                     }
                 }
 
-                _liveSensors.value = currentSnapshot
-
-                // Queue time-series point
-                val sId = _activeSession.value?.id ?: 0L
-                if (sId > 0 && currentSnapshot.isNotEmpty()) {
-                    val point = TelemetryPointEntity(
-                        sessionId = sId,
-                        speedKph = currentSnapshot[StandardPids.SPEED.pid]?.value ?: 0f,
-                        engineRpm = currentSnapshot[StandardPids.RPM.pid]?.value ?: 0f,
-                        coolantTempC = currentSnapshot[StandardPids.COOLANT_TEMP.pid]?.value ?: 0f,
-                        throttlePositionPct = currentSnapshot[StandardPids.THROTTLE_POS.pid]?.value ?: 0f,
-                        calculatedLoadPct = currentSnapshot[StandardPids.ENGINE_LOAD.pid]?.value ?: 0f,
-                        mafAirflowGps = currentSnapshot[StandardPids.MAF.pid]?.value,
-                        mapPressureKpa = currentSnapshot[StandardPids.MAP.pid]?.value,
-                        stftB1 = currentSnapshot[StandardPids.STFT_B1.pid]?.value,
-                        ltftB1 = currentSnapshot[StandardPids.LTFT_B1.pid]?.value,
-                        o2VoltageFront = currentSnapshot[StandardPids.O2_VOLT_FRONT.pid]?.value,
-                        batteryVoltage = currentSnapshot[StandardPids.BATTERY_VOLTAGE.pid]?.value ?: 0f,
-                        customPidsJson = Json.encodeToString(emptyMap<String, Float>())
-                    )
-                    telemetryQueue.add(point)
-                }
-
-                // Tick Drive Test State Machine once per second
-                val now = System.currentTimeMillis()
-                if (now - lastDriveTestTick >= 1000) {
+                // Tick Drive Test State Machine at 1 Hz
+                if (now - lastDriveTestTick >= 1000L) {
                     lastDriveTestTick = now
-                    val telemetryInput = DriveTestTelemetryInput(
-                        speedKph = currentSnapshot[StandardPids.SPEED.pid]?.value ?: 0f,
-                        engineRpm = currentSnapshot[StandardPids.RPM.pid]?.value ?: 0f,
-                        coolantTempC = currentSnapshot[StandardPids.COOLANT_TEMP.pid]?.value ?: 0f,
-                        throttlePct = currentSnapshot[StandardPids.THROTTLE_POS.pid]?.value ?: 0f,
-                        calculatedLoadPct = currentSnapshot[StandardPids.ENGINE_LOAD.pid]?.value ?: 0f,
-                        stftPct = currentSnapshot[StandardPids.STFT_B1.pid]?.value ?: 0f,
-                        ltftPct = currentSnapshot[StandardPids.LTFT_B1.pid]?.value ?: 0f,
-                        mapKpa = currentSnapshot[StandardPids.MAP.pid]?.value ?: 0f,
-                        o2FrontVolt = currentSnapshot[StandardPids.O2_VOLT_FRONT.pid]?.value ?: 0f,
-                        o2RearVolt = currentSnapshot[StandardPids.O2_VOLT_REAR.pid]?.value ?: 0f,
-                        batteryVolt = currentSnapshot[StandardPids.BATTERY_VOLTAGE.pid]?.value ?: 0f,
-                        knockSum = 0,
-                        karmanMafHz = 0f,
-                        ipwMs = 0f,
-                        iacSteps = 0,
-                        activeGear = 0
+                    driveTestMachine.onTickSecond(
+                        DriveTestTelemetryInput(
+                            speedKph = currentSnapshot[StandardPids.SPEED.pid]?.value ?: 0f,
+                            engineRpm = currentSnapshot[StandardPids.RPM.pid]?.value ?: 0f,
+                            coolantTempC = currentSnapshot[StandardPids.COOLANT_TEMP.pid]?.value ?: 0f,
+                            throttlePct = currentSnapshot[StandardPids.THROTTLE_POS.pid]?.value ?: 0f,
+                            calculatedLoadPct = currentSnapshot[StandardPids.ENGINE_LOAD.pid]?.value ?: 0f,
+                            stftPct = currentSnapshot[StandardPids.STFT_B1.pid]?.value ?: 0f,
+                            ltftPct = currentSnapshot[StandardPids.LTFT_B1.pid]?.value ?: 0f,
+                            mapKpa = currentSnapshot[StandardPids.MAP.pid]?.value ?: 0f,
+                            o2FrontVolt = currentSnapshot[StandardPids.O2_VOLT_FRONT.pid]?.value ?: 0f,
+                            o2RearVolt = currentSnapshot[StandardPids.O2_VOLT_REAR.pid]?.value ?: 0f,
+                            batteryVolt = currentSnapshot[StandardPids.BATTERY_VOLTAGE.pid]?.value ?: 0f,
+                            knockSum = 0,
+                            karmanMafHz = 0f,
+                            ipwMs = 0f,
+                            iacSteps = 0,
+                            activeGear = 0
+                        )
                     )
-                    driveTestMachine.onTickSecond(telemetryInput)
                 }
 
-                // Periodic connection link statistics calculation
-                if (now - lastStatsTick >= 1000) {
+                // Rolling 1-second link health statistics
+                if (now - lastStatsTick >= 1000L) {
                     val elapsedSec = (now - lastStatsTick) / 1000f
                     val qps = if (elapsedSec > 0f) queryCounter / elapsedSec else 0f
-                    val avgRtt = if (queryCounter > 0) ((now - loopStartMs) / maxOf(1, queryCounter)).toLong() else 0L
-                    val battV = currentSnapshot[StandardPids.BATTERY_VOLTAGE.pid]?.value?.let { String.format("%.1fV", it) }
-                        ?: _connectionHealth.value.batteryVoltage
+                    val avgRtt = if (rttCount > 0) rttSumMs / rttCount else 0L
+                    val battV = currentSnapshot[StandardPids.BATTERY_VOLTAGE.pid]?.value?.let {
+                        String.format(Locale.US, "%.1fV", it)
+                    } ?: _connectionHealth.value.batteryVoltage
+                    val modeLabel = if (allowMultiPid) "CAN Multi-PID" else elmEngine.activePollModeLabel
                     _connectionHealth.value = _connectionHealth.value.copy(
                         isSocketConnected = true,
-                        isEcuResponding = ecuHitsThisSecond > 0,
+                        isEcuResponding = ecuHitsInWindow > 0 || _connectionHealth.value.isEcuResponding,
                         queriesPerSecond = qps,
                         roundTripTimeMs = avgRtt,
-                        batteryVoltage = battV
+                        batteryVoltage = battV,
+                        pollModeLabel = modeLabel,
+                        supportedPidCount = elmEngine.supportedPids.size,
+                        droppedFrames = droppedFrames
                     )
                     queryCounter = 0
-                    ecuHitsThisSecond = 0
+                    ecuHitsInWindow = 0
+                    rttSumMs = 0L
+                    rttCount = 0
                     lastStatsTick = now
                 }
 
-                delay(75)
+                if (profile.fastDelayMs > 0L) delay(profile.fastDelayMs) else yield()
             }
 
-            // Loop ended because the link dropped (not because polling was restarted/cancelled)
             if (isActive && !currentTransport.isConnected) {
                 _liveSensors.value = emptyMap()
-                driveTestMachine.pauseTest("Connection to the OBD adapter was lost")
+                clearWaveforms()
+                driveTestMachine.pauseTest("Connection to OBD adapter was lost")
             }
         }
+    }
+
+    private fun evaluatePid(pidDef: PidDefinition, payloadBytes: List<Int>): Float? {
+        return runCatching {
+            val ast = compiledAstCache[pidDef.pid] ?: equationParser.parse(pidDef.equation)
+            equationParser.evaluate(ast, payloadBytes).toFloat()
+        }.getOrNull()?.takeIf { it.isFinite() }
+    }
+
+    private fun updateSensorMap(
+        map: MutableMap<String, LiveSensorValue>,
+        pidDef: PidDefinition,
+        value: Float
+    ) {
+        map[pidDef.pid] = LiveSensorValue(
+            pid = pidDef.pid,
+            label = pidDef.shortLabel,
+            value = value,
+            unit = pidDef.unit,
+            min = pidDef.min,
+            max = pidDef.max
+        )
+        appendWaveformSample(pidDef.pid, value)
     }
 
     private fun stopPolling() {
@@ -561,6 +943,14 @@ class PishkenerRepository(private val context: Context) {
     suspend fun runConnectionDiagnostic(): ObdConnectionHealth {
         val health = elmEngine.runDiagnosticCheck()
         _connectionHealth.value = health
+        if (currentTransport.isConnected) {
+            _connectionState.value = ObdConnectionState.Connected(
+                transport = currentTransport.transportType,
+                adapterName = elmEngine.detectedAdapterVersion.ifBlank { currentTransport.transportType.name },
+                protocolName = health.protocolName,
+                isEcuResponding = health.isEcuResponding
+            )
+        }
         if (health.isEcuResponding && (pollingJob == null || pollingJob?.isActive != true)) {
             startPolling()
         }
@@ -568,7 +958,7 @@ class PishkenerRepository(private val context: Context) {
     }
 
     suspend fun sendRawAtCommand(cmd: String): Result<String> {
-        return elmEngine.sendCommandRaw(cmd, 2500)
+        return elmEngine.sendCommandRaw(cmd, 2_000L)
     }
 
     fun getPairedBluetoothDevices(): List<BluetoothDeviceInfo> {
@@ -762,10 +1152,11 @@ class PishkenerRepository(private val context: Context) {
         blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
         val trimmed = command.trim()
         val timeout = when {
-            trimmed.equals("ATZ", ignoreCase = true) -> 3500L
-            trimmed.startsWith("01") || trimmed.startsWith("03") || trimmed.startsWith("04") ||
-                trimmed.startsWith("07") || trimmed.startsWith("09") -> 12_000L
-            else -> 4000L
+            trimmed.equals("ATZ", ignoreCase = true) -> 2_500L
+            trimmed.startsWith("03") || trimmed.startsWith("04") || trimmed.startsWith("07") || trimmed.startsWith("0A") -> 3_000L
+            trimmed.startsWith("09") -> 3_500L
+            trimmed.startsWith("01") -> 1_200L
+            else -> 2_000L
         }
         elmEngine.sendCommandRaw(trimmed, timeout)
     }
@@ -840,11 +1231,12 @@ class PishkenerRepository(private val context: Context) {
 
         if (currentTransport.isConnected) {
             val targetProtocol = resolveObdProtocol(selected.preferredProtocol)
-            val targetHeader = if (selected.targetHeader.isNullOrBlank() || selected.targetHeader == "AUTO") null else selected.targetHeader
-            val initOk = elmEngine.initializeAdapter(targetProtocol, targetHeader).isSuccess
-            if (initOk) {
-                _connectionHealth.value = elmEngine.runDiagnosticCheck()
-                if (_connectionHealth.value.isEcuResponding) startPolling()
+            val targetHeader = selected.targetHeader?.takeIf { it.isNotBlank() && !it.equals("AUTO", ignoreCase = true) }
+            val initRes = elmEngine.initializeAdapter(targetProtocol, targetHeader)
+            if (initRes.isSuccess) {
+                val health = initRes.getOrThrow()
+                _connectionHealth.value = health
+                if (health.isEcuResponding) startPolling()
             }
         }
         Result.success(selected)
@@ -867,22 +1259,23 @@ class PishkenerRepository(private val context: Context) {
         Result.success(Unit)
     }
 
-    fun getCommandsForActiveVehicle(): Flow<List<VehicleCommandEntity>> {
-        val vId = _activeVehicle.value?.id ?: 1L
-        return db.vehicleCommandDao().getCommandsForVehicle(vId)
-    }
-
-    /** AI-saved OEM commands only (no universal catalog); for Diagnostics → My Car tab. */
-    fun getOemCommandsForActiveVehicle(): Flow<List<VehicleCommandEntity>> {
-        val vId = _activeVehicle.value?.id
-        if (vId == null || vId <= 0L) {
-            return kotlinx.coroutines.flow.flowOf(emptyList())
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun getCommandsForActiveVehicle(): Flow<List<VehicleCommandEntity>> =
+        _activeVehicle.flatMapLatest { vehicle ->
+            val vId = vehicle?.id ?: 0L
+            if (vId <= 0L) flowOf(emptyList()) else db.vehicleCommandDao().getCommandsForVehicle(vId)
         }
-        return db.vehicleCommandDao().getExecutableOemCommandsForVehicle(vId)
-    }
+
+    /** AI-saved OEM commands only (no universal catalog); for Diagnostics → OEM tab. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun getOemCommandsForActiveVehicle(): Flow<List<VehicleCommandEntity>> =
+        _activeVehicle.flatMapLatest { vehicle ->
+            val vId = vehicle?.id ?: 0L
+            if (vId <= 0L) flowOf(emptyList()) else db.vehicleCommandDao().getExecutableOemCommandsForVehicle(vId)
+        }
 
     suspend fun getCommandsForActiveVehicleSync(): List<VehicleCommandEntity> = withContext(Dispatchers.IO) {
-        val vId = _activeVehicle.value?.id ?: 1L
+        val vId = _activeVehicle.value?.id ?: db.vehicleDao().getDefaultVehicle()?.id ?: return@withContext emptyList()
         db.vehicleCommandDao().getCommandsForVehicleSync(vId)
     }
 
@@ -939,7 +1332,7 @@ class PishkenerRepository(private val context: Context) {
                     )
                 )
             }
-            val resp = elmEngine.sendCommandRaw(step.commandHex, 3000).getOrNull() ?: "NO RESPONSE"
+            val resp = elmEngine.sendCommandRaw(step.commandHex, 2500L).getOrNull() ?: "NO RESPONSE"
             log.appendLine("${step.label}: ${step.commandHex} → $resp")
             delay(step.delayMs.coerceIn(100L, 5000L))
         }
@@ -970,7 +1363,7 @@ class PishkenerRepository(private val context: Context) {
             _activeVehicle.value = generated.vehicle
             preferences.saveHasConfiguredCarProfile(true)
             refreshAvailableCarLogs()
-            if (currentTransport.isConnected) {
+            if (currentTransport.isConnected && _connectionHealth.value.isEcuResponding) {
                 startPolling()
             }
         }
@@ -978,10 +1371,8 @@ class PishkenerRepository(private val context: Context) {
     }
 
     /**
-     * Saves the user's real Car Profile (Make, Model, Year, Trim, Engine, Displacement, Fuel Type)
-     * into the `vehicles` SQLite table and sets it as the active car profile.
-     * Universal Torque-style SAE J1979 commands remain in `vehicle_commands` (`isGeneral = true`)
-     * as the default command set without requiring an AI API key or running an automatic check.
+     * Atomically saves or updates a Car Profile in SQLite and makes it active.
+     * When editing an existing vehicle, preserves custom protocol/header/init/weight specs and notes.
      */
     suspend fun saveCarProfile(
         make: String,
@@ -995,48 +1386,58 @@ class PishkenerRepository(private val context: Context) {
         existingVehicleId: Long? = null
     ): Result<VehicleEntity> = withContext(Dispatchers.IO) {
         runCatching {
-            val inferredProto = when {
-                year >= 2008 -> "ISO 15765-4 CAN (11 bit ID, 500 kbaud)"
-                year >= 2001 -> "ISO 14230-4 KWP (fast init)"
-                else -> "ISO 9141-2 (5 baud init)"
-            }
-            val inferredInit = when {
-                year >= 2008 -> "AT Z\nAT E0\nAT L0\nATS0\nATH0\nAT SP 6\nAT AT1"
-                else -> "AT Z\nAT E0\nAT L0\nATS0\nATH0\nAT SP 0\nAT AT1"
-            }
+            val cleanMake = make.trim()
+            val cleanModel = model.trim()
+            require(cleanMake.isNotBlank() && cleanModel.isNotBlank()) { "Make and model are required." }
+            require(year in 1980..2030) { "Enter a valid model year (1980–2030)." }
+            require(displacementLiters > 0.0 && displacementLiters <= 20.0) { "Enter a valid engine displacement in liters." }
 
-            db.vehicleDao().clearDefaultVehicle()
-            val vehicleEntity = VehicleEntity(
-                id = existingVehicleId ?: 0L,
-                make = make.trim(),
-                model = model.trim(),
-                year = year,
-                trim = trim.trim().ifBlank { "Base" },
-                engineDisplacementLiters = displacementLiters,
-                engineCode = engine.trim().ifBlank { "Standard Engine" },
-                preferredProtocol = inferredProto,
-                targetHeader = "AUTO",
-                customInitCommands = inferredInit,
-                fuelType = fuelType.ifBlank { "GASOLINE" },
-                isDefault = true,
-                notes = notes.trim().ifBlank {
-                    "Uses Torque Pro–aligned SAE J1979 commands. Use 'Check Car Support' on the Dashboard to verify ECU support or find OEM commands online with AI."
+            val existing = if (existingVehicleId != null && existingVehicleId > 0L) {
+                db.vehicleDao().getVehicleById(existingVehicleId)
+            } else null
+
+            val inferredProto = existing?.preferredProtocol?.takeIf { it.isNotBlank() } ?: "Automatic OBD-II (ATSP0)"
+            val inferredInit = existing?.customInitCommands?.takeIf { it.isNotBlank() } ?: "ATSP0"
+            val savedVehicle = db.withTransaction {
+                db.vehicleDao().clearDefaultVehicle()
+                val vehicleEntity = (existing ?: VehicleEntity(
+                    make = cleanMake,
+                    model = cleanModel,
+                    year = year,
+                    trim = trim.trim().ifBlank { "Base" },
+                    engineDisplacementLiters = displacementLiters,
+                    engineCode = engine.trim().ifBlank { "Standard Engine" }
+                )).copy(
+                    id = existing?.id ?: 0L,
+                    make = cleanMake,
+                    model = cleanModel,
+                    year = year,
+                    trim = trim.trim().ifBlank { existing?.trim ?: "Base" },
+                    engineDisplacementLiters = displacementLiters,
+                    engineCode = engine.trim().ifBlank { existing?.engineCode ?: "Standard Engine" },
+                    preferredProtocol = inferredProto,
+                    targetHeader = existing?.targetHeader ?: "AUTO",
+                    customInitCommands = inferredInit,
+                    fuelType = fuelType.trim().uppercase(Locale.US).ifBlank { "GASOLINE" },
+                    isDefault = true,
+                    notes = notes.trim().ifBlank { existing?.notes.orEmpty() }
+                )
+
+                val savedId = if (existing != null) {
+                    db.vehicleDao().updateVehicle(vehicleEntity)
+                    existing.id
+                } else {
+                    db.vehicleDao().insertVehicle(vehicleEntity)
                 }
-            )
-            val savedId = if (existingVehicleId != null && existingVehicleId > 0L) {
-                db.vehicleDao().updateVehicle(vehicleEntity)
-                existingVehicleId
-            } else {
-                db.vehicleDao().insertVehicle(vehicleEntity)
+                vehicleEntity.copy(id = savedId)
             }
-            val savedVehicle = vehicleEntity.copy(id = savedId)
 
             _activeVehicle.value = savedVehicle
             _standardObdSupportStatus.value = null
             preferences.saveHasConfiguredCarProfile(true)
             refreshAvailableCarLogs()
 
-            if (currentTransport.isConnected) {
+            if (currentTransport.isConnected && _connectionHealth.value.isEcuResponding) {
                 startPolling()
             }
             savedVehicle
@@ -1070,48 +1471,14 @@ class PishkenerRepository(private val context: Context) {
         _pendingAiObdCommand.value = null
     }
 
-    private fun isObdAgentTaskMessage(text: String): Boolean {
-        val t = text.lowercase()
-        return listOf(
-            "dtc", "trouble code", "error code", "fault code", "clear code", "scan code",
-            "read code", "find code", "check engine", "mil", "mode 03", "mode 04", "mode 07",
-            "obd command", "elm327", "0100", "freeze frame", "read vin", "clear dtc",
-            "debug the car", "debug my car", "diagnose", "diagnosis", "what's wrong",
-            "whats wrong", "scan obd", "read sensor", "live data", "pid ", "rpm", "coolant",
-            "engine light", "codes", "obd-ii", "obd2", "ecu"
-        ).any { t.contains(it) }
+    fun cancelAssistantTurn() {
+        chatAssistant.cancelActiveTurn()
+        obdApprovalDeferred?.complete(false)
+        _pendingAiObdCommand.value = null
+        obdApprovalDeferred = null
     }
 
     suspend fun sendAssistantMessage(userText: String): Result<String> = withContext(Dispatchers.IO) {
-        if (chatAssistant.enableLiveTools && isObdAgentTaskMessage(userText)) {
-            val v = _activeVehicle.value
-            val vehicleSummary = if (v != null) {
-                "${v.year} ${v.make} ${v.model} ${v.trim} (${v.engineCode})"
-            } else {
-                "No Vehicle Profile Selected"
-            }
-            aiObdCommandAgent.runTask(
-                userGoal = userText,
-                vehicleSummary = vehicleSummary,
-                isTransportConnected = currentTransport.isConnected,
-                connectionState = connectionState.value,
-                elmEngine = elmEngine,
-                sendRawCommand = { cmd -> sendRawObdCommand(cmd) },
-                onAssistantStatus = { status ->
-                    val msg = ChatMessage(MessageRole.ASSISTANT, status)
-                    chatAssistant.appendAssistantMessage(msg)
-                    chatAssistant.onMessagePersist?.invoke(MessageRole.ASSISTANT, status)
-                },
-                requestCommandApproval = { pending ->
-                    _pendingAiObdCommand.value = pending
-                    obdApprovalDeferred = CompletableDeferred()
-                    val approved = obdApprovalDeferred!!.await()
-                    _pendingAiObdCommand.value = null
-                    obdApprovalDeferred = null
-                    approved
-                }
-            )
-        }
         chatAssistant.sendMessage(userText)
     }
 

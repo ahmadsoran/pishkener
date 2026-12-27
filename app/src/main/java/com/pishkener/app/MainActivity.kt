@@ -14,7 +14,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import com.pishkener.app.service.PishkenerObdService
 import com.pishkener.app.ui.navigation.PishkenerAppNavigation
 import com.pishkener.app.ui.theme.PishkenerTheme
 
@@ -23,7 +22,7 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        // Permissions granted
+        // Permissions handled cleanly when user taps Connect
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,7 +31,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         requestRequiredPermissions()
-        PishkenerObdService.startService(this)
+        // Foreground OBD service is now started strictly when an OBD link is active (in PishkenerRepository)
+        // to avoid Android 14+ SecurityException for connectedDevice FGS without permission/device.
 
         val repository = (application as PishkenerApplication).repository
 
@@ -54,16 +54,13 @@ class MainActivity : ComponentActivity() {
             }
 
             PishkenerTheme(darkTheme = isDarkMode) {
-                PishkenerAppNavigation(
-                    repository = repository
-                )
+                PishkenerAppNavigation(repository = repository)
             }
         }
     }
 
     private fun requestRequiredPermissions() {
         val permissions = mutableListOf<String>()
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
             permissions.add(Manifest.permission.BLUETOOTH_SCAN)
@@ -75,7 +72,6 @@ class MainActivity : ComponentActivity() {
         val ungranted = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-
         if (ungranted.isNotEmpty()) {
             permissionLauncher.launch(ungranted.toTypedArray())
         }

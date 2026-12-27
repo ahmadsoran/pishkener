@@ -1,13 +1,10 @@
 package com.pishkener.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,30 +14,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.Cable
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Cable
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,22 +42,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.pishkener.app.core.model.ConnectionStepResult
 import com.pishkener.app.core.model.ObdConnectionState
 import com.pishkener.app.core.model.StepStatus
 import com.pishkener.app.data.PishkenerRepository
-import com.pishkener.app.ui.theme.CleanGreenDark
-import com.pishkener.app.ui.theme.ErrorRedDark
-import com.pishkener.app.ui.theme.WarningAmberDark
+import com.pishkener.app.ui.theme.LocalPishkenerColors
+import com.pishkener.app.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun ObdConnectionHealthDialog(
@@ -75,68 +63,54 @@ fun ObdConnectionHealthDialog(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val sem = LocalPishkenerColors.current
+    val clipboard = LocalClipboardManager.current
     val connState by repository.connectionState.collectAsState()
     val health by repository.connectionHealth.collectAsState()
     val driveTestState by repository.driveTestState.collectAsState()
 
     val isConnected = connState is ObdConnectionState.Connected
     val isConnecting = connState is ObdConnectionState.Connecting
-    val isDriveTestRunning = driveTestState.isRunning
+    val isBusyDriveTest = driveTestState.isRunning
 
     var isRunningDiag by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
 
-    // Terminal state
     var terminalInput by remember { mutableStateOf("ATRV") }
-    var terminalOutput by remember { mutableStateOf("Ready to send AT/OBD commands.") }
+    var terminalOutput by remember { mutableStateOf("Ready.") }
     var isSendingCmd by remember { mutableStateOf(false) }
-    var pendingTerminalCommand by remember { mutableStateOf<String?>(null) }
+    var pendingRaw by remember { mutableStateOf<String?>(null) }
 
-    val primaryFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { primaryFocusRequester.requestFocus() }
-    }
-
-    fun sendTerminalCommand(cmd: String) {
+    fun sendCmd(cmd: String) {
         scope.launch {
             isSendingCmd = true
             val res = repository.sendRawAtCommand(cmd)
             isSendingCmd = false
-            terminalOutput = if (res.isSuccess) {
-                "> $cmd\n${res.getOrThrow()}"
-            } else {
-                "> $cmd\nERROR: ${res.exceptionOrNull()?.message}"
-            }
+            terminalOutput = if (res.isSuccess) "> $cmd\n${res.getOrThrow()}" else "> $cmd\nERROR: ${res.exceptionOrNull()?.message}"
         }
     }
 
-    pendingTerminalCommand?.let { cmd ->
+    pendingRaw?.let { cmd ->
         ObdCommandConfirmDialog(
             commandName = "Raw command",
             commandHex = cmd,
-            enabled = isConnected && !isDriveTestRunning,
-            description = "This command is not a read-only request and will be sent to the adapter/ECU as typed.",
-            onConfirm = {
-                pendingTerminalCommand = null
-                sendTerminalCommand(cmd)
-            },
-            onDismiss = { pendingTerminalCommand = null }
+            enabled = isConnected && !isBusyDriveTest,
+            description = "Non-read-only command sent directly to adapter/ECU.",
+            onConfirm = { pendingRaw = null; sendCmd(cmd) },
+            onDismiss = { pendingRaw = null }
         )
     }
 
     PishkenerDialog(
-        title = "OBD Link & Device Inspector",
-        subtitle = "Hardware connectivity & bus verification",
-        icon = Icons.Default.Cable,
-        maxHeightFraction = 0.88f,
+        title = "OBD Link Inspector",
+        subtitle = "${health.protocolName} · ${health.pollModeLabel}",
+        icon = Icons.Rounded.Cable,
+        maxHeightFraction = 0.86f,
         onDismissRequest = onDismiss,
         modifier = modifier,
         footer = {
             if (selectedTab == 0) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
                             scope.launch {
@@ -145,251 +119,150 @@ fun ObdConnectionHealthDialog(
                                 isRunningDiag = false
                             }
                         },
-                        enabled = !isRunningDiag && !isConnecting && !isDriveTestRunning,
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(primaryFocusRequester),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        enabled = !isRunningDiag && !isConnecting && !isBusyDriveTest,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp)
                     ) {
                         if (isRunningDiag) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Testing Bus...")
+                            Text("Testing...")
                         } else {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Run Link Diagnostic")
+                            Text("Check Link")
                         }
                     }
-
-                    if (isConnected) {
-                        OutlinedButton(
-                            onClick = { scope.launch { repository.disconnect() } },
-                            enabled = !isDriveTestRunning,
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                        ) {
-                            Text("Disconnect")
+                    when {
+                        isConnecting -> OutlinedButton(onClick = { repository.cancelConnect() }, shape = RoundedCornerShape(10.dp)) { Text("Cancel") }
+                        isConnected -> OutlinedButton(onClick = { scope.launch { repository.disconnect() } }, shape = RoundedCornerShape(10.dp)) {
+                            Text("Disconnect", color = sem.fault)
                         }
-                    } else {
-                        OutlinedButton(
-                            onClick = { scope.launch { repository.connect() } },
-                            enabled = !isConnecting && !isRunningDiag
-                        ) {
-                            Text(if (isConnecting) "Connecting..." else "Connect")
-                        }
+                        else -> OutlinedButton(onClick = { scope.launch { repository.connect() } }, shape = RoundedCornerShape(10.dp)) { Text("Connect") }
                     }
                 }
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    OutlinedButton(onClick = onDismiss) {
-                        Text("Close")
-                    }
-                }
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) { Text("Close") }
             }
         }
     ) {
-        // Tabs: Link Health vs Command Terminal
-        TabRow(
-            selectedTabIndex = selectedTab,
-            modifier = Modifier.clip(RoundedCornerShape(10.dp)),
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            contentColor = MaterialTheme.colorScheme.primary
-        ) {
-            Tab(
-                selected = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-                text = { Text("Link Health", fontWeight = FontWeight.SemiBold) }
-            )
-            Tab(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                text = { Text("AT/OBD Terminal", fontWeight = FontWeight.SemiBold) }
-            )
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            listOf("Health", "AT Monitor").forEachIndexed { idx, label ->
+                SegmentedButton(
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    shape = SegmentedButtonDefaults.itemShape(idx, 2),
+                    label = { Text(label, style = MaterialTheme.typography.labelMedium) }
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        AnimatedContent(
-            targetState = selectedTab,
-            label = "InspectorTabContent"
-        ) { tab ->
+        AnimatedContent(targetState = selectedTab, label = "inspectorTab") { tab ->
             if (tab == 0) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        StatusMetricCard(
-                            icon = Icons.Default.BatteryChargingFull,
-                            label = "BATTERY (PIN 16)",
-                            value = health.batteryVoltage,
-                            accentColor = if (health.batteryVoltage != "--.-V" && !health.batteryVoltage.contains("Unknown")) CleanGreenDark else WarningAmberDark,
-                            modifier = Modifier.weight(1f)
-                        )
-                        StatusMetricCard(
-                            icon = Icons.Default.Speed,
-                            label = "SPEED / BUS FPS",
-                            value = if (health.queriesPerSecond > 0f) String.format("%.1f cmds/s", health.queriesPerSecond) else "Idle",
-                            accentColor = if (health.queriesPerSecond > 0f) CleanGreenDark else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f)
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricMiniCard("BATTERY", health.batteryVoltage, Modifier.weight(1f))
+                        MetricMiniCard("RATE", if (health.queriesPerSecond > 0f) String.format(Locale.US, "%.1f q/s", health.queriesPerSecond) else "Idle", Modifier.weight(1f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricMiniCard("RTT", if (health.roundTripTimeMs > 0L) "${health.roundTripTimeMs} ms" else "—", Modifier.weight(1f))
+                        MetricMiniCard("PIDS", "${health.supportedPidCount}", Modifier.weight(1f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricMiniCard("MODE", health.pollModeLabel, Modifier.weight(1f))
+                        MetricMiniCard("DROPS", "${health.droppedFrames}", Modifier.weight(1f))
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        StatusMetricCard(
-                            icon = Icons.Default.Cable,
-                            label = "ADAPTER HARDWARE",
-                            value = health.adapterVersion.ifBlank { "Not Connected" },
-                            accentColor = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        StatusMetricCard(
-                            icon = Icons.Default.DirectionsCar,
-                            label = "ACTIVE PROTOCOL",
-                            value = health.protocolName.ifBlank { "None" },
-                            accentColor = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    SectionLabel(text = "5-POINT OBD CONNECTION CHECKLIST")
-                    Spacer(modifier = Modifier.height(8.dp))
-
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SectionLabel("Handshake Steps")
                     if (health.diagnosticSteps.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                .padding(16.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Tap 'Run Link Diagnostic' below to verify Bluetooth/WiFi/USB transport, ELM327 handshake, Pin 16 battery voltage, and ECU readiness.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 18.sp
-                            )
-                        }
+                        Text(
+                            "Tap Check Link to verify adapter, battery voltage, protocol lock, and ECU polling.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            health.diagnosticSteps.forEach { step ->
-                                StepResultRow(step = step)
+                        health.diagnosticSteps.forEach { step ->
+                            val ok = step.status == StepStatus.PASSED
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = if (ok) sem.live else sem.fault,
+                                    modifier = Modifier.size(16.dp).padding(top = 1.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(step.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                    Text(step.details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
                 }
             } else {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (!isConnected) {
-                        ConnectionRequiredNotice(
-                            message = "Connect an OBD-II device first. Raw AT and OBD terminal commands are disabled while disconnected."
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                    } else if (isDriveTestRunning) {
-                        ConnectionRequiredNotice(
-                            message = "Pause or finish the active 10-Minute Drive Test before sending manual AT/OBD terminal commands."
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                    }
-
-                    val canSendTerminal = isConnected && !isDriveTestRunning && !isSendingCmd
-
-                    Text(
-                        text = "Send direct AT or hex OBD queries to test adapter and ECU response:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf("ATZ", "ATI", "ATRV", "ATDP", "0100", "010C").forEach { cmd ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("ATI", "ATRV", "ATDP", "0100", "03").forEach { quick ->
                             OutlinedButton(
-                                onClick = { terminalInput = cmd },
-                                enabled = canSendTerminal,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                modifier = Modifier.height(30.dp)
+                                onClick = { terminalInput = quick; sendCmd(quick) },
+                                enabled = isConnected && !isSendingCmd,
+                                shape = RoundedCornerShape(8.dp)
                             ) {
-                                Text(cmd, fontSize = 11.sp)
+                                Text(quick, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = terminalInput,
+                            onValueChange = { terminalInput = it.uppercase() },
+                            placeholder = { Text("AT or hex") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                val cmd = terminalInput.trim()
+                                if (cmd.isNotBlank()) {
+                                    if (isReadOnlyObdCommand(cmd)) sendCmd(cmd) else pendingRaw = cmd
+                                }
+                            },
+                            enabled = isConnected && !isSendingCmd && terminalInput.isNotBlank()
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF101418))
-                            .padding(12.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(sem.codeBackground)
+                            .padding(10.dp)
                     ) {
-                        Text(
-                            text = terminalOutput,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = CleanGreenDark,
-                            lineHeight = 18.sp
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = terminalInput,
-                            onValueChange = { terminalInput = it },
-                            enabled = canSendTerminal,
-                            placeholder = { Text("e.g. ATRV or 0100", fontSize = 13.sp) },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            shape = RoundedCornerShape(8.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                            Text(
+                                text = terminalOutput,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                color = sem.codeText,
+                                modifier = Modifier.weight(1f)
                             )
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        IconButton(
-                            onClick = {
-                                if (terminalInput.isNotBlank() && canSendTerminal) {
-                                    val cmd = terminalInput.trim()
-                                    if (isReadOnlyObdCommand(cmd)) {
-                                        sendTerminalCommand(cmd)
-                                    } else {
-                                        pendingTerminalCommand = cmd
-                                    }
-                                }
-                            },
-                            enabled = terminalInput.isNotBlank() && canSendTerminal
-                        ) {
-                            if (isSendingCmd) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send Command",
-                                    tint = if (terminalInput.isNotBlank() && canSendTerminal) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            IconButton(
+                                onClick = { clipboard.setText(AnnotatedString(terminalOutput)) },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
                             }
                         }
                     }
@@ -400,83 +273,15 @@ fun ObdConnectionHealthDialog(
 }
 
 @Composable
-fun StatusMetricCard(
-    icon: ImageVector,
-    label: String,
-    value: String,
-    accentColor: Color,
-    modifier: Modifier = Modifier
-) {
-    val animatedAccent by animateColorAsState(
-        targetValue = accentColor,
-        animationSpec = tween(220),
-        label = "MetricAccent"
-    )
-    Box(
+private fun MetricMiniCard(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(10.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = null, tint = animatedAccent, modifier = Modifier.size(14.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 9.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = animatedAccent,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-fun StepResultRow(
-    step: ConnectionStepResult,
-    modifier: Modifier = Modifier
-) {
-    val (statusIcon, statusColor) = when (step.status) {
-        StepStatus.PASSED -> Pair(Icons.Default.CheckCircle, CleanGreenDark)
-        StepStatus.FAILED -> Pair(Icons.Default.Error, ErrorRedDark)
-        StepStatus.RUNNING -> Pair(Icons.Default.PlayArrow, WarningAmberDark)
-        StepStatus.PENDING -> Pair(Icons.Default.Refresh, MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(10.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Icon(statusIcon, contentDescription = null, tint = statusColor, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = step.title,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = step.details,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
-            )
-        }
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, letterSpacing = 0.7.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(value, style = TabularNumberStyle.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }

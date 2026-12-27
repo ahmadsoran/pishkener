@@ -180,10 +180,6 @@ fun ObdCommandConfirmDialog(
     }
 }
 
-/** True for SAE J1979 read-only requests (modes 01, 02, 03, 07, 09, 0A) and ELM `AT` settings commands. */
-fun isReadOnlyObdCommand(raw: String): Boolean {
-    val c = raw.trim().uppercase().replace(" ", "")
-    if (c.isEmpty()) return true
-    if (c.startsWith("AT")) return true
-    return c.length >= 2 && c.substring(0, 2) in setOf("01", "02", "03", "07", "09", "0A")
-}
+/** Delegates to the single shared safety classifier in [com.pishkener.app.domain.ai.AgenticTools]. */
+fun isReadOnlyObdCommand(raw: String): Boolean =
+    com.pishkener.app.domain.ai.AgenticTools.isReadOnlyObdCommand(raw)

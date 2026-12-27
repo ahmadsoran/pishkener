@@ -1,9 +1,7 @@
 package com.pishkener.app.ui.screens.dashboard
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,25 +16,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.FactCheck
-import androidx.compose.material.icons.filled.Cable
-import androidx.compose.material.icons.filled.CarCrash
-import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Flip
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ScrollableTabRow
-import androidx.compose.material3.Tab
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,573 +44,371 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pishkener.app.core.model.ObdConnectionState
+import com.pishkener.app.core.model.PidDefinition
+import com.pishkener.app.core.model.PollingFocus
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.drivetest.DriveTestStatus
 import com.pishkener.app.domain.pid.StandardPids
-import com.pishkener.app.ui.components.CarSupportCheckDialog
 import com.pishkener.app.ui.components.ConnectionBanner
-import com.pishkener.app.ui.components.ConnectionRequiredNotice
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.ObdConnectionHealthDialog
+import com.pishkener.app.ui.components.SensorWaveformStrip
 import com.pishkener.app.ui.components.SimpleGauge
 import com.pishkener.app.ui.components.StatusPill
 import com.pishkener.app.ui.components.VehicleProfileDialog
-import com.pishkener.app.ui.theme.CleanGreenDark
-import com.pishkener.app.ui.theme.WarningAmberDark
+import com.pishkener.app.ui.theme.LocalPishkenerColors
+import com.pishkener.app.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.abs
 
-enum class DashboardPreset(val title: String) {
-    DAILY_COMMUTE("Daily Commute"),
-    TRACK_PERFORMANCE("Track & Power")
+private enum class DashboardPreset(val label: String, val focus: PollingFocus) {
+    DRIVE("Drive", PollingFocus.DASHBOARD_DRIVE),
+    FUEL_AIR("Fuel & Air", PollingFocus.DASHBOARD_FUEL_AIR),
+    ALL("All PIDs", PollingFocus.DASHBOARD_ALL)
 }
+
+private data class TileSpec(
+    val pid: PidDefinition,
+    val warn: Float? = null,
+    val danger: Float? = null,
+    val bipolar: Boolean = false
+)
 
 @Composable
 fun DashboardScreen(
     repository: PishkenerRepository,
     onNavigateToHud: () -> Unit = {},
-    onNavigateToSettings: () -> Unit = {}
+    onNavigateToSettings: () -> Unit = {},
+    onNavigateToDriveTest: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
+    val sem = LocalPishkenerColors.current
     val connState by repository.connectionState.collectAsState()
     val connHealth by repository.connectionHealth.collectAsState()
     val liveSensors by repository.liveSensors.collectAsState()
+    val waveforms by repository.sensorWaveforms.collectAsState()
     val activeVehicle by repository.activeVehicle.collectAsState()
-    val activeCommands by repository.getCommandsForActiveVehicle().collectAsState(initial = emptyList())
-    val supportStatus by repository.standardObdSupportStatus.collectAsState()
     val driveTestState by repository.driveTestState.collectAsState()
 
-    val isConnected = connState is ObdConnectionState.Connected
+    val isEcuLive = connState is ObdConnectionState.Connected && (connState as ObdConnectionState.Connected).isEcuResponding
 
-    var selectedPreset by remember { mutableIntStateOf(0) }
-    var isHudMode by remember { mutableStateOf(false) }
+    var selectedPresetIdx by remember { mutableIntStateOf(0) }
+    val selectedPreset = DashboardPreset.entries[selectedPresetIdx]
     var showInspectorDialog by remember { mutableStateOf(false) }
     var showVehicleDialog by remember { mutableStateOf(false) }
-    var showCarSupportDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedPreset) {
+        repository.setActivePollingFocus(selectedPreset.focus)
+    }
 
     if (showInspectorDialog) {
-        ObdConnectionHealthDialog(
-            repository = repository,
-            onDismiss = { showInspectorDialog = false }
-        )
+        ObdConnectionHealthDialog(repository = repository, onDismiss = { showInspectorDialog = false })
     }
-
     if (showVehicleDialog) {
-        VehicleProfileDialog(
-            repository = repository,
-            onDismiss = { showVehicleDialog = false }
-        )
+        VehicleProfileDialog(repository = repository, onDismiss = { showVehicleDialog = false })
     }
 
-    if (showCarSupportDialog) {
-        CarSupportCheckDialog(
-            repository = repository,
-            onDismiss = { showCarSupportDialog = false }
-        )
-    }
-
-    // Live sensor snapshots
     val speed = liveSensors[StandardPids.SPEED.pid]?.value ?: 0f
     val rpm = liveSensors[StandardPids.RPM.pid]?.value ?: 0f
-    val coolant = liveSensors[StandardPids.COOLANT_TEMP.pid]?.value ?: 0f
-    val throttle = liveSensors[StandardPids.THROTTLE_POS.pid]?.value ?: 0f
-    val load = liveSensors[StandardPids.ENGINE_LOAD.pid]?.value ?: 0f
-    val maf = liveSensors[StandardPids.MAF.pid]?.value ?: 0f
-    val stft = liveSensors[StandardPids.STFT_B1.pid]?.value ?: 0f
-    val ltft = liveSensors[StandardPids.LTFT_B1.pid]?.value ?: 0f
-    val battery = liveSensors[StandardPids.BATTERY_VOLTAGE.pid]?.value ?: 0f
-    val timing = liveSensors[StandardPids.TIMING_ADVANCE.pid]?.value ?: 0f
-    val o2Front = liveSensors[StandardPids.O2_VOLT_FRONT.pid]?.value ?: 0f
-    val intakeTemp = liveSensors[StandardPids.INTAKE_TEMP.pid]?.value ?: 0f
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        ConnectionBanner(
-            connectionState = connState,
-            connectionHealth = connHealth,
-            onConnectClick = { scope.launch { repository.connect() } },
-            onDisconnectClick = { scope.launch { repository.disconnect() } },
-            onInspectorClick = { showInspectorDialog = true }
-        )
-
-        // Active Car Profile Header Card (Prominent on top across full width)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                .clickable { showVehicleDialog = true }
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.DirectionsCar,
-                    contentDescription = "Car Profile",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = activeVehicle?.let { "${it.year} ${it.make} ${it.model} ${it.trim}" }
-                            ?: "Select Vehicle Profile",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "CHANGE",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                val generalCount = activeCommands.count { it.isGeneral }
-                val oemCount = activeCommands.count { !it.isGeneral }
-                Text(
-                    text = activeVehicle?.let {
-                        val cmdInfo = if (oemCount > 0) "$generalCount Std + $oemCount OEM Cmds" else "$generalCount Std OBD-II Cmds"
-                        "${it.engineCode} • ${it.engineDisplacementLiters}L • $cmdInfo"
-                    } ?: "Tap to add your car or generate with AI",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        // Action Controls Row (Placed under the car profile card)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            AssistChip(
-                onClick = { showCarSupportDialog = true },
-                leadingIcon = {
-                    Icon(
-                        Icons.AutoMirrored.Filled.FactCheck,
-                        contentDescription = "Check Car Support",
-                        tint = if (supportStatus != null && !supportStatus!!.recommendsAiOnlineSearch) CleanGreenDark else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = if (supportStatus != null && !supportStatus!!.recommendsAiOnlineSearch) "Support: Ready" else "Check Car Support",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                ),
-                modifier = Modifier.height(32.dp)
+    val tiles = remember(selectedPreset) {
+        when (selectedPreset) {
+            DashboardPreset.DRIVE -> listOf(
+                TileSpec(StandardPids.COOLANT_TEMP, warn = 102f, danger = 110f),
+                TileSpec(StandardPids.BATTERY_VOLTAGE, warn = 14.9f, danger = 15.4f),
+                TileSpec(StandardPids.THROTTLE_POS),
+                TileSpec(StandardPids.ENGINE_LOAD, warn = 85f, danger = 95f)
             )
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { showInspectorDialog = true }) {
-                    Icon(
-                        Icons.Default.Cable,
-                        contentDescription = "OBD Device Inspector",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(
-                    onClick = onNavigateToHud,
-                    enabled = isConnected
-                ) {
-                    Icon(
-                        Icons.Default.Flip,
-                        contentDescription = "Toggle Windshield HUD Mirror",
-                        tint = if (isConnected) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outline
-                    )
-                }
-                IconButton(onClick = onNavigateToSettings) {
-                    Icon(
-                        Icons.Default.Tune,
-                        contentDescription = "Settings & Adapter Config",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            DashboardPreset.FUEL_AIR -> listOf(
+                TileSpec(StandardPids.STFT_B1, warn = 10f, danger = 18f, bipolar = true),
+                TileSpec(StandardPids.LTFT_B1, warn = 10f, danger = 15f, bipolar = true),
+                TileSpec(StandardPids.MAF),
+                TileSpec(StandardPids.MAP),
+                TileSpec(StandardPids.O2_VOLT_FRONT),
+                TileSpec(StandardPids.TIMING_ADVANCE)
+            )
+            DashboardPreset.ALL -> listOf(
+                TileSpec(StandardPids.COOLANT_TEMP, warn = 102f, danger = 110f),
+                TileSpec(StandardPids.BATTERY_VOLTAGE),
+                TileSpec(StandardPids.THROTTLE_POS),
+                TileSpec(StandardPids.ENGINE_LOAD, warn = 85f),
+                TileSpec(StandardPids.STFT_B1, warn = 10f, danger = 18f, bipolar = true),
+                TileSpec(StandardPids.LTFT_B1, warn = 10f, danger = 15f, bipolar = true),
+                TileSpec(StandardPids.MAF),
+                TileSpec(StandardPids.MAP),
+                TileSpec(StandardPids.TIMING_ADVANCE),
+                TileSpec(StandardPids.INTAKE_TEMP, warn = 55f),
+                TileSpec(StandardPids.O2_VOLT_FRONT),
+                TileSpec(StandardPids.O2_VOLT_REAR),
+                TileSpec(StandardPids.FUEL_LEVEL),
+                TileSpec(StandardPids.BAROMETRIC_PRESSURE)
+            )
         }
+    }
 
-        // Active Drive Test Status Strip if a test is running or paused
-        AnimatedVisibility(visible = driveTestState.isInProgress) {
-            val activeStep = driveTestState.currentStep
-            val isRunning = driveTestState.status == DriveTestStatus.RUNNING
-            val pillColor = if (isRunning) CleanGreenDark else WarningAmberDark
-            val remSec = driveTestState.stepRemainingSeconds
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 1. Compact Top Row: Vehicle selector pill + HUD + Settings
+        item(span = { GridItemSpan(2) }) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(pillColor.copy(alpha = 0.12f))
-                    .border(1.dp, pillColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clickable { showVehicleDialog = true }
                 ) {
-                    StatusPill(
-                        label = if (isRunning) "DRIVE TEST LIVE" else "TEST PAUSED",
-                        color = pillColor,
-                        pulsing = isRunning
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = activeStep?.let { "Step ${it.stepIndex}/7: ${it.stepTitle}" } ?: "10-Min Drive Test",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.DirectionsCar,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Text(
+                            text = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: "Select Vehicle",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Switch vehicle",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
-                Text(
-                    text = String.format("%02d:%02d", remSec / 60, remSec % 60),
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = pillColor
-                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onNavigateToHud) {
+                        Icon(
+                            Icons.Rounded.Flip,
+                            contentDescription = "Windshield HUD",
+                            tint = if (isEcuLive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(onClick = onNavigateToSettings) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
             }
         }
 
-        AnimatedContent(
-            targetState = isHudMode,
-            label = "DashboardHudSwitch",
-            modifier = Modifier.fillMaxSize()
-        ) { hudActive ->
-            if (hudActive) {
-                // Windshield Head-Up Display (Mirrored Mode)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
+        // 2. Single-line Live Link Strip
+        item(span = { GridItemSpan(2) }) {
+            ConnectionBanner(
+                connectionState = connState,
+                connectionHealth = connHealth,
+                onConnectClick = { scope.launch { repository.connect() } },
+                onDisconnectClick = { scope.launch { repository.disconnect() } },
+                onCancelClick = { repository.cancelConnect() },
+                onInspectorClick = { showInspectorDialog = true }
+            )
+        }
+
+        // 3. Active Drive Test Strip (only while active)
+        if (driveTestState.isInProgress) {
+            item(span = { GridItemSpan(2) }) {
+                val isRunning = driveTestState.status == DriveTestStatus.RUNNING
+                val accent = if (isRunning) sem.live else sem.caution
+                val remSec = driveTestState.stepRemainingSeconds
+                DiagnosticCard(
+                    borderColor = accent.copy(alpha = 0.45f),
+                    padding = 10.dp,
+                    modifier = Modifier.clickable { onNavigateToDriveTest() }
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.graphicsLayer(scaleX = -1f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            StatusPill(label = if (isRunning) "LIVE TEST" else "PAUSED", color = accent, pulsing = isRunning)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = driveTestState.currentStep?.let { "Step ${it.stepIndex}: ${it.stepTitle}" } ?: "Drive Test",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%02d:%02d", remSec / 60, remSec % 60),
+                            style = TabularNumberStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                            color = accent
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Hero Instrument Cluster: Speed & RPM radial gauges side by side
+        item(span = { GridItemSpan(2) }) {
+            DiagnosticCard(padding = 12.dp, cornerRadius = 18.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SimpleGauge(
+                        label = "Speed",
+                        value = speed,
+                        unit = "km/h",
+                        min = 0f,
+                        max = 240f,
+                        warningThreshold = 130f,
+                        dangerThreshold = 160f,
+                        isLive = isEcuLive,
+                        size = 148.dp
+                    )
+                    SimpleGauge(
+                        label = "RPM",
+                        value = rpm,
+                        unit = "rpm",
+                        min = 0f,
+                        max = 8000f,
+                        warningThreshold = 5500f,
+                        dangerThreshold = 6500f,
+                        isLive = isEcuLive,
+                        size = 148.dp
+                    )
+                }
+                AnimatedVisibility(visible = isEcuLive) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = if (isConnected) "${speed.toInt()}" else "--",
-                            fontSize = 96.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = CleanGreenDark
-                        )
-                        Text(
-                            text = "KM/H",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.height(32.dp))
-                        Text(
-                            text = if (isConnected) "${rpm.toInt()} RPM" else "-- RPM",
-                            fontSize = 48.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = if (isConnected) "COOLANT: ${coolant.toInt()} °C" else "COOLANT: -- °C",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "${connHealth.pollModeLabel}  ·  ${connHealth.roundTripTimeMs} ms RTT  ·  ${connHealth.supportedPidCount} PIDs",
+                            style = TabularNumberStyle.copy(fontSize = 11.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-            } else {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Dashboard Preset Tabs
-                    ScrollableTabRow(
-                        selectedTabIndex = selectedPreset,
-                        edgePadding = 16.dp,
-                        containerColor = MaterialTheme.colorScheme.background,
-                        contentColor = MaterialTheme.colorScheme.primary,
-                        divider = {}
-                    ) {
-                        DashboardPreset.entries.forEachIndexed { index, preset ->
-                            Tab(
-                                selected = selectedPreset == index,
-                                onClick = { selectedPreset = index },
-                                text = {
-                                    Text(
-                                        text = preset.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (selectedPreset == index) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                }
+            }
+        }
+
+        // 5. Segmented Preset Switcher
+        item(span = { GridItemSpan(2) }) {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                DashboardPreset.entries.forEachIndexed { idx, preset ->
+                    SegmentedButton(
+                        selected = idx == selectedPresetIdx,
+                        onClick = { selectedPresetIdx = idx },
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = DashboardPreset.entries.size),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            activeContentColor = MaterialTheme.colorScheme.primary,
+                            inactiveContainerColor = MaterialTheme.colorScheme.surface,
+                            inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            activeBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                            inactiveBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                        ),
+                        label = {
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (idx == selectedPresetIdx) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1
                             )
                         }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    if (!isConnected) {
-                        ConnectionRequiredNotice(
-                            message = "Gauges are in standby (--). Connect your OBD-II device above to stream live ECU sensor data.",
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                        )
-                    }
-
-                    AnimatedContent(
-                        targetState = DashboardPreset.entries[selectedPreset],
-                        label = "DashboardPresetContent",
-                        modifier = Modifier.fillMaxSize()
-                    ) { preset ->
-                        when (preset) {
-                            DashboardPreset.DAILY_COMMUTE -> {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    contentPadding = PaddingValues(16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Speed",
-                                                    value = speed,
-                                                    unit = "km/h",
-                                                    min = StandardPids.SPEED.min,
-                                                    max = StandardPids.SPEED.max,
-                                                    warningThreshold = 120f,
-                                                    dangerThreshold = 150f,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Engine RPM",
-                                                    value = rpm,
-                                                    unit = "rpm",
-                                                    min = StandardPids.RPM.min,
-                                                    max = StandardPids.RPM.max,
-                                                    warningThreshold = 5000f,
-                                                    dangerThreshold = 6000f,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Coolant Temp",
-                                                    value = coolant,
-                                                    unit = "°C",
-                                                    min = StandardPids.COOLANT_TEMP.min,
-                                                    max = StandardPids.COOLANT_TEMP.max,
-                                                    warningThreshold = 102f,
-                                                    dangerThreshold = 110f,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Battery Volt",
-                                                    value = battery,
-                                                    unit = "Volts",
-                                                    min = StandardPids.BATTERY_VOLTAGE.min,
-                                                    max = StandardPids.BATTERY_VOLTAGE.max,
-                                                    warningThreshold = 14.8f,
-                                                    dangerThreshold = 15.2f,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Throttle Pos",
-                                                    value = throttle,
-                                                    unit = "%",
-                                                    min = StandardPids.THROTTLE_POS.min,
-                                                    max = StandardPids.THROTTLE_POS.max,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Engine Load",
-                                                    value = load,
-                                                    unit = "%",
-                                                    min = StandardPids.ENGINE_LOAD.min,
-                                                    max = StandardPids.ENGINE_LOAD.max,
-                                                    warningThreshold = 85f,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            DashboardPreset.TRACK_PERFORMANCE -> {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    contentPadding = PaddingValues(16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Short Fuel Trim",
-                                                    value = stft,
-                                                    unit = "% (B1)",
-                                                    min = StandardPids.STFT_B1.min,
-                                                    max = StandardPids.STFT_B1.max,
-                                                    warningThreshold = 10f,
-                                                    dangerThreshold = 18f,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Long Fuel Trim",
-                                                    value = ltft,
-                                                    unit = "% (B1)",
-                                                    min = StandardPids.LTFT_B1.min,
-                                                    max = StandardPids.LTFT_B1.max,
-                                                    warningThreshold = 10f,
-                                                    dangerThreshold = 15f,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "MAF Airflow",
-                                                    value = maf,
-                                                    unit = "g/s",
-                                                    min = StandardPids.MAF.min,
-                                                    max = StandardPids.MAF.max,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Timing Advance",
-                                                    value = timing,
-                                                    unit = "° BTDC",
-                                                    min = StandardPids.TIMING_ADVANCE.min,
-                                                    max = StandardPids.TIMING_ADVANCE.max,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "O2 B1S1 Volt",
-                                                    value = o2Front,
-                                                    unit = "V",
-                                                    min = StandardPids.O2_VOLT_FRONT.min,
-                                                    max = StandardPids.O2_VOLT_FRONT.max,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        DiagnosticCard {
-                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                SimpleGauge(
-                                                    label = "Intake Air",
-                                                    value = intakeTemp,
-                                                    unit = "°C",
-                                                    min = StandardPids.INTAKE_TEMP.min,
-                                                    max = StandardPids.INTAKE_TEMP.max,
-                                                    warningThreshold = 55f,
-                                                    isLive = isConnected
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                        }
-                    }
+                    )
                 }
             }
         }
+
+        // 6. Live Sparkline Telemetry Tiles
+        items(tiles, key = { it.pid.pid }) { spec ->
+            val reading = liveSensors[spec.pid.pid]
+            val series = waveforms[spec.pid.pid].orEmpty()
+            val hasData = isEcuLive && reading != null
+            val rawVal = reading?.value ?: 0f
+            val evalVal = if (spec.bipolar) abs(rawVal) else rawVal
+            val accent: Color = when {
+                !hasData -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                spec.danger != null && evalVal >= spec.danger -> sem.fault
+                spec.warn != null && evalVal >= spec.warn -> sem.caution
+                else -> MaterialTheme.colorScheme.primary
+            }
+
+            DiagnosticCard(padding = 12.dp, cornerRadius = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Text(
+                        text = spec.pid.shortLabel.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.7.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = spec.pid.unit,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                val formatted = when {
+                    !hasData -> "—"
+                    spec.bipolar -> String.format(Locale.US, "%+.1f", rawVal)
+                    spec.pid.max >= 100f && spec.pid.unit != "g/s" -> "${rawVal.toInt()}"
+                    else -> String.format(Locale.US, "%.1f", rawVal)
+                }
+                Text(
+                    text = formatted,
+                    style = TabularNumberStyle.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
+                    color = if (hasData) {
+                        if (accent == sem.fault || accent == sem.caution) accent else MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                SensorWaveformStrip(
+                    samples = if (hasData) series else emptyList(),
+                    min = spec.pid.min,
+                    max = spec.pid.max,
+                    height = 28.dp,
+                    lineColor = accent
+                )
+            }
+        }
+
+        item(span = { GridItemSpan(2) }) { Spacer(modifier = Modifier.height(8.dp)) }
     }
 }

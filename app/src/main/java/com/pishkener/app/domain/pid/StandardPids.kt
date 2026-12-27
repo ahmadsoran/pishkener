@@ -13,7 +13,8 @@ object StandardPids {
         min = 0f,
         max = 8000f,
         unit = "RPM",
-        description = "Rotational speed of engine crankshaft"
+        description = "Rotational speed of engine crankshaft",
+        responseBytes = 2
     )
 
     val SPEED = PidDefinition(
@@ -25,7 +26,8 @@ object StandardPids {
         min = 0f,
         max = 240f,
         unit = "km/h",
-        description = "Vehicle ground speed reported by VSS"
+        description = "Vehicle ground speed reported by VSS",
+        responseBytes = 1
     )
 
     val COOLANT_TEMP = PidDefinition(
@@ -37,7 +39,8 @@ object StandardPids {
         min = -40f,
         max = 140f,
         unit = "°C",
-        description = "Coolant temperature measured by cylinder head thermistor"
+        description = "Coolant temperature measured by cylinder head thermistor",
+        responseBytes = 1
     )
 
     val THROTTLE_POS = PidDefinition(
@@ -49,7 +52,8 @@ object StandardPids {
         min = 0f,
         max = 100f,
         unit = "%",
-        description = "Throttle butterfly valve opening percentage"
+        description = "Throttle butterfly valve opening percentage",
+        responseBytes = 1
     )
 
     val ENGINE_LOAD = PidDefinition(
@@ -61,7 +65,8 @@ object StandardPids {
         min = 0f,
         max = 100f,
         unit = "%",
-        description = "Volumetric engine load based on airflow and RPM"
+        description = "Volumetric engine load based on airflow and RPM",
+        responseBytes = 1
     )
 
     val MAF = PidDefinition(
@@ -73,7 +78,8 @@ object StandardPids {
         min = 0f,
         max = 250f,
         unit = "g/s",
-        description = "Air mass entering intake manifold"
+        description = "Air mass entering intake manifold",
+        responseBytes = 2
     )
 
     val MAP = PidDefinition(
@@ -85,7 +91,8 @@ object StandardPids {
         min = 0f,
         max = 255f,
         unit = "kPa",
-        description = "Absolute pressure inside the intake manifold"
+        description = "Absolute pressure inside the intake manifold",
+        responseBytes = 1
     )
 
     val TIMING_ADVANCE = PidDefinition(
@@ -97,7 +104,8 @@ object StandardPids {
         min = -20f,
         max = 50f,
         unit = "° BTDC",
-        description = "Ignition spark advance angle before top dead center"
+        description = "Ignition spark advance angle before top dead center",
+        responseBytes = 1
     )
 
     val STFT_B1 = PidDefinition(
@@ -109,7 +117,8 @@ object StandardPids {
         min = -30f,
         max = 30f,
         unit = "%",
-        description = "Instantaneous closed-loop fuel injection correction"
+        description = "Instantaneous closed-loop fuel injection correction",
+        responseBytes = 1
     )
 
     val LTFT_B1 = PidDefinition(
@@ -121,7 +130,8 @@ object StandardPids {
         min = -30f,
         max = 30f,
         unit = "%",
-        description = "Learned adaptive fuel trim stored in ECU memory"
+        description = "Learned adaptive fuel trim stored in ECU memory",
+        responseBytes = 1
     )
 
     val INTAKE_TEMP = PidDefinition(
@@ -133,7 +143,8 @@ object StandardPids {
         min = -40f,
         max = 100f,
         unit = "°C",
-        description = "Temperature of incoming charge air"
+        description = "Temperature of incoming charge air",
+        responseBytes = 1
     )
 
     val O2_VOLT_FRONT = PidDefinition(
@@ -145,7 +156,8 @@ object StandardPids {
         min = 0f,
         max = 1.2f,
         unit = "V",
-        description = "Upstream lambda sensor cycling between lean and rich"
+        description = "Upstream lambda sensor cycling between lean and rich",
+        responseBytes = 2
     )
 
     val O2_VOLT_REAR = PidDefinition(
@@ -157,7 +169,8 @@ object StandardPids {
         min = 0f,
         max = 1.2f,
         unit = "V",
-        description = "Downstream post-catalytic converter monitor sensor"
+        description = "Downstream post-catalytic converter monitor sensor",
+        responseBytes = 2
     )
 
     val BATTERY_VOLTAGE = PidDefinition(
@@ -169,7 +182,8 @@ object StandardPids {
         min = 0f,
         max = 18f,
         unit = "V",
-        description = "Direct vehicle battery charging voltage"
+        description = "Direct vehicle battery charging voltage",
+        responseBytes = 2
     )
 
     val FUEL_LEVEL = PidDefinition(
@@ -181,7 +195,8 @@ object StandardPids {
         min = 0f,
         max = 100f,
         unit = "%",
-        description = "Remaining fuel level in tank"
+        description = "Remaining fuel level in tank",
+        responseBytes = 1
     )
 
     val BAROMETRIC_PRESSURE = PidDefinition(
@@ -193,7 +208,8 @@ object StandardPids {
         min = 60f,
         max = 115f,
         unit = "kPa",
-        description = "Atmospheric ambient pressure"
+        description = "Atmospheric ambient pressure",
+        responseBytes = 1
     )
 
     val ALL_STANDARD_PIDS = listOf(
@@ -201,6 +217,10 @@ object StandardPids {
         MAF, MAP, TIMING_ADVANCE, STFT_B1, LTFT_B1, INTAKE_TEMP,
         O2_VOLT_FRONT, O2_VOLT_REAR, BATTERY_VOLTAGE, FUEL_LEVEL, BAROMETRIC_PRESSURE
     )
+
+    val FAST_POLL_PIDS = listOf(RPM, SPEED, THROTTLE_POS, ENGINE_LOAD)
+    val MEDIUM_POLL_PIDS = listOf(MAP, MAF, TIMING_ADVANCE, STFT_B1)
+    val SLOW_POLL_PIDS = listOf(COOLANT_TEMP, INTAKE_TEMP, LTFT_B1, O2_VOLT_FRONT, O2_VOLT_REAR, FUEL_LEVEL, BAROMETRIC_PRESSURE)
 
     /** Torque-style dashboard rotation: gauges read these PIDs, not the full OEM catalog. */
     val GAUGE_POLL_PIDS = listOf(
