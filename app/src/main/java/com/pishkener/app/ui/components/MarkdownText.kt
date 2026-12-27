@@ -18,11 +18,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,74 +62,79 @@ fun MarkdownText(
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val primaryColor = MaterialTheme.colorScheme.primary
-    val codeBgColor = Color(0xFF0E1525)
-    val inlineCodeBg = Color(0xFF1A253B)
+    val sem = com.pishkener.app.ui.theme.LocalPishkenerColors.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val codeBgColor = sem.codeBackground
+    val codeHeaderBg = sem.codeHeaderBackground
+    val inlineCodeBg = sem.inlineCodeBackground
+    val codeTextColor = sem.codeText
 
     SelectionContainer {
         Column(
             modifier = modifier,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             blocks.forEach { block ->
                 when (block) {
                     is MarkdownBlock.Heading -> {
                         val headingStyle = when (block.level) {
-                            1 -> style.copy(
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                lineHeight = 25.sp
-                            )
-                            2 -> style.copy(
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 23.sp
-                            )
-                            3 -> style.copy(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 21.sp
-                            )
-                            else -> style.copy(
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                lineHeight = 19.sp
-                            )
+                            1 -> style.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp)
+                            2 -> style.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
+                            3 -> style.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp)
+                            else -> style.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
                         }
-                        val headingColor = if (block.level <= 2) primaryColor else color
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = parseInlineMarkdown(
-                                text = block.text,
-                                primaryColor = primaryColor,
-                                inlineCodeBg = inlineCodeBg
-                            ),
+                            text = parseInlineMarkdown(block.text, primaryColor, inlineCodeBg),
                             style = headingStyle,
-                            color = headingColor
+                            color = color
                         )
                     }
 
                     is MarkdownBlock.CodeBlock -> {
+                        var copied by androidx.compose.runtime.remember(block.code) { androidx.compose.runtime.mutableStateOf(false) }
+                        androidx.compose.runtime.LaunchedEffect(copied) {
+                            if (copied) {
+                                kotlinx.coroutines.delay(1500)
+                                copied = false
+                            }
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(codeBgColor)
-                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .border(0.75.dp, sem.hairline, RoundedCornerShape(10.dp))
                         ) {
-                            if (block.language.isNotBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(Color(0xFF182238))
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(codeHeaderBg)
+                                    .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = block.language.ifBlank { "HEX / CMD" }.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                androidx.compose.material3.IconButton(
+                                    onClick = {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(block.code))
+                                        copied = true
+                                    },
+                                    modifier = Modifier.height(24.dp).width(28.dp)
                                 ) {
-                                    Text(
-                                        text = block.language.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = primaryColor,
-                                        fontWeight = FontWeight.Bold
+                                    androidx.compose.material3.Icon(
+                                        imageVector = if (copied) androidx.compose.material.icons.Icons.Rounded.Check
+                                        else androidx.compose.material.icons.Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy code",
+                                        tint = if (copied) sem.live else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.height(14.dp).width(14.dp)
                                     )
                                 }
                             }
@@ -139,7 +149,7 @@ fun MarkdownText(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp,
-                                    color = Color(0xFFE2E8F0)
+                                    color = codeTextColor
                                 )
                             }
                         }

@@ -85,13 +85,27 @@ class AppPreferences(context: Context) {
     private val _transportType = MutableStateFlow(
         try {
             val saved = prefs.getString(KEY_TRANSPORT_TYPE, TransportType.BLUETOOTH_SPP.name) ?: TransportType.BLUETOOTH_SPP.name
-            val parsed = TransportType.valueOf(saved)
-            if (parsed == TransportType.MOCK) TransportType.BLUETOOTH_SPP else parsed
+            TransportType.valueOf(saved)
         } catch (_: Exception) {
             TransportType.BLUETOOTH_SPP
         }
     )
     val transportType: StateFlow<TransportType> = _transportType.asStateFlow()
+
+    private val _pollingProfile = MutableStateFlow(
+        try {
+            val saved = prefs.getString(KEY_POLLING_PROFILE, com.pishkener.app.core.model.PollingProfile.REALTIME.name)
+            com.pishkener.app.core.model.PollingProfile.valueOf(saved ?: com.pishkener.app.core.model.PollingProfile.REALTIME.name)
+        } catch (_: Exception) {
+            com.pishkener.app.core.model.PollingProfile.REALTIME
+        }
+    )
+    val pollingProfile: StateFlow<com.pishkener.app.core.model.PollingProfile> = _pollingProfile.asStateFlow()
+
+    fun savePollingProfile(profile: com.pishkener.app.core.model.PollingProfile) {
+        prefs.edit().putString(KEY_POLLING_PROFILE, profile.name).apply()
+        _pollingProfile.value = profile
+    }
 
     private val _deviceAddress = MutableStateFlow(prefs.getString(KEY_DEVICE_ADDRESS, "") ?: "")
     val deviceAddress: StateFlow<String> = _deviceAddress.asStateFlow()
@@ -110,6 +124,14 @@ class AppPreferences(context: Context) {
 
     private val _liveToolsEnabled = MutableStateFlow(prefs.getBoolean(KEY_LIVE_TOOLS, true))
     val liveToolsEnabled: StateFlow<Boolean> = _liveToolsEnabled.asStateFlow()
+
+    private val _autoRunReadOnlyAiTools = MutableStateFlow(prefs.getBoolean(KEY_AUTO_RUN_READ_ONLY_AI, true))
+    val autoRunReadOnlyAiTools: StateFlow<Boolean> = _autoRunReadOnlyAiTools.asStateFlow()
+
+    fun saveAutoRunReadOnlyAiTools(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RUN_READ_ONLY_AI, enabled).apply()
+        _autoRunReadOnlyAiTools.value = enabled
+    }
 
     private val _hasConfiguredCarProfile = MutableStateFlow(prefs.getBoolean(KEY_HAS_CONFIGURED_CAR_PROFILE, false))
     val hasConfiguredCarProfile: StateFlow<Boolean> = _hasConfiguredCarProfile.asStateFlow()
@@ -203,9 +225,8 @@ class AppPreferences(context: Context) {
     }
 
     fun saveTransportType(type: TransportType) {
-        val target = if (type == TransportType.MOCK) TransportType.BLUETOOTH_SPP else type
-        prefs.edit().putString(KEY_TRANSPORT_TYPE, target.name).apply()
-        _transportType.value = target
+        prefs.edit().putString(KEY_TRANSPORT_TYPE, type.name).apply()
+        _transportType.value = type
     }
 
     fun saveDeviceAddress(address: String) {
@@ -233,12 +254,14 @@ class AppPreferences(context: Context) {
         private const val KEY_OPENAI_MODEL = "openai_model"
         private const val KEY_ANTHROPIC_MODEL = "anthropic_model"
         private const val KEY_TRANSPORT_TYPE = "transport_type"
+        private const val KEY_POLLING_PROFILE = "polling_profile"
         private const val KEY_DEVICE_ADDRESS = "device_address"
         private const val KEY_WIFI_HOST = "wifi_host"
         private const val KEY_WIFI_PORT = "wifi_port"
         private const val KEY_AUTO_CONNECT = "auto_connect"
         private const val KEY_GOOGLE_SEARCH = "google_search"
         private const val KEY_LIVE_TOOLS = "live_tools"
+        private const val KEY_AUTO_RUN_READ_ONLY_AI = "auto_run_read_only_ai"
         private const val KEY_HAS_CONFIGURED_CAR_PROFILE = "has_configured_car_profile"
         private const val KEY_DARK_MODE = "dark_mode"
     }

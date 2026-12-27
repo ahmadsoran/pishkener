@@ -44,15 +44,31 @@ enum class TransportType {
     WIFI_TCP
 }
 
+enum class PollingProfile(val label: String, val subtitle: String, val fastDelayMs: Long, val liveTimeoutMs: Long, val allowMultiPid: Boolean) {
+    REALTIME("Realtime", "Lowest latency · CAN multi-PID", 0L, 650L, true),
+    BALANCED("Balanced", "Smooth refresh · lower bus load", 25L, 900L, true),
+    COMPATIBILITY("Compat", "Single-PID for clone adapters", 60L, 1400L, false)
+}
+
+enum class PollingFocus {
+    DASHBOARD_DRIVE,
+    DASHBOARD_FUEL_AIR,
+    DASHBOARD_ALL,
+    DRIVE_TEST,
+    HUD,
+    BACKGROUND
+}
+
 sealed interface ObdConnectionState {
     data object Disconnected : ObdConnectionState
-    data class Connecting(val step: String) : ObdConnectionState
+    data class Connecting(val step: String, val targetLabel: String = "") : ObdConnectionState
     data class Connected(
         val transport: TransportType,
         val adapterName: String,
-        val protocolName: String
+        val protocolName: String,
+        val isEcuResponding: Boolean = true
     ) : ObdConnectionState
-    data class Error(val message: String) : ObdConnectionState
+    data class Error(val message: String, val canRetry: Boolean = true) : ObdConnectionState
 }
 
 enum class MessageRole {
@@ -121,7 +137,8 @@ data class PidDefinition(
     val max: Float,
     val unit: String,
     val description: String = "",
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+    val responseBytes: Int = 1
 )
 
 data class LiveSensorValue(
@@ -155,6 +172,9 @@ data class ObdConnectionHealth(
     val isEcuResponding: Boolean = false,
     val roundTripTimeMs: Long = 0L,
     val queriesPerSecond: Float = 0f,
+    val pollModeLabel: String = "Idle",
+    val supportedPidCount: Int = 0,
+    val droppedFrames: Int = 0,
     val lastError: String? = null,
     val diagnosticSteps: List<ConnectionStepResult> = emptyList()
 )

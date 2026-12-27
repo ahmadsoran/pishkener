@@ -1,10 +1,6 @@
 package com.pishkener.app.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -17,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,8 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cable
-import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.rounded.Cable
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -38,20 +35,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.pishkener.app.ui.theme.WarningAmberDark
+import com.pishkener.app.ui.theme.LocalPishkenerColors
 
-/**
- * Shared modal scaffold used by every Pishkener dialog so they all share the same shape, header,
- * spacing and action row. Callers own the body ([content]) and the buttons ([actions] or [footer]).
- */
+/** Shared clean modal scaffold matching the automotive instrument design language. */
 @Composable
 fun PishkenerDialog(
     onDismissRequest: () -> Unit,
@@ -66,7 +61,7 @@ fun PishkenerDialog(
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val maxBodyDp = (640f * maxHeightFraction.coerceIn(0.4f, 0.95f)).dp
+    val maxBodyDp = (640f * maxHeightFraction.coerceIn(0.4f, 0.94f)).dp
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
@@ -79,47 +74,48 @@ fun PishkenerDialog(
             modifier = modifier
                 .fillMaxWidth(0.94f)
                 .padding(vertical = 12.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline)
         ) {
-            Column(modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(iconTint.copy(alpha = 0.15f)),
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(iconTint.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(24.dp))
+                        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
                     }
-                    Spacer(modifier = Modifier.width(14.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = title,
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (subtitle != null) {
+                        if (!subtitle.isNullOrBlank()) {
                             Text(
                                 text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Column(
                     modifier = Modifier
                         .heightIn(max = maxBodyDp)
                         .verticalScroll(rememberScrollState()),
                     content = content
                 )
-                Spacer(modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
                 if (footer != null) {
                     footer()
                 } else {
@@ -135,7 +131,17 @@ fun PishkenerDialog(
     }
 }
 
-/** Small rounded status label (connected, paused, passed...). */
+@Composable
+fun StatusDot(color: Color, sizeDp: Int = 8, modifier: Modifier = Modifier) {
+    val animated by animateColorAsState(color, tween(200), label = "statusDot")
+    Box(
+        modifier = modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(animated)
+    )
+}
+
 @Composable
 fun StatusPill(
     text: String = "",
@@ -145,104 +151,97 @@ fun StatusPill(
     pulsing: Boolean = false,
     leadingIcon: ImageVector? = null
 ) {
-    val animated by animateColorAsState(color, animationSpec = tween(300), label = "statusPillColor")
-    val pulseAlpha = if (pulsing) {
-        val infinite = rememberInfiniteTransition(label = "statusPillPulse")
-        val alpha by infinite.animateFloat(
-            initialValue = 1f,
-            targetValue = 0.55f,
-            animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
-            label = "statusPillAlpha"
-        )
-        alpha
-    } else {
-        1f
-    }
-
+    val animated by animateColorAsState(color, animationSpec = tween(220), label = "statusPillColor")
     Row(
         modifier = modifier
-            .alpha(pulseAlpha)
             .clip(RoundedCornerShape(50))
-            .background(animated.copy(alpha = 0.15f))
-            .border(1.dp, animated.copy(alpha = 0.55f), RoundedCornerShape(50))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .background(animated.copy(alpha = 0.13f))
+            .border(0.75.dp, animated.copy(alpha = 0.45f), RoundedCornerShape(50))
+            .padding(horizontal = 9.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (leadingIcon != null) {
             Icon(leadingIcon, contentDescription = null, tint = animated, modifier = Modifier.size(12.dp))
             Spacer(modifier = Modifier.width(4.dp))
+        } else if (pulsing) {
+            StatusDot(color = animated, sizeDp = 6)
+            Spacer(modifier = Modifier.width(5.dp))
         }
         Text(
             text = label.ifEmpty { text },
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = animated
+            fontWeight = FontWeight.SemiBold,
+            color = animated,
+            maxLines = 1
         )
     }
 }
 
-/** Screen title block with an icon badge and an optional trailing slot for actions. */
+/** Compact single-row screen header with optional trailing actions. */
 @Composable
 fun ScreenHeader(
     title: String,
-    subtitle: String,
-    icon: ImageVector,
+    subtitle: String = "",
+    icon: ImageVector? = null,
     modifier: Modifier = Modifier,
     trailing: @Composable RowScope.() -> Unit = {}
 ) {
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
         }
-        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         trailing()
     }
 }
 
-/**
- * Banner explaining why live actions are disabled, with an optional one-tap connect action.
- * Shown instead of silently greyed-out buttons.
- */
 @Composable
 fun ConnectionRequiredNotice(
     isConnecting: Boolean = false,
     onConnect: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    message: String = "Connect your OBD-II adapter to use this feature."
+    message: String = "Connect an OBD-II adapter to run live actions."
 ) {
+    val sem = LocalPishkenerColors.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(WarningAmberDark.copy(alpha = 0.12f))
-            .border(1.dp, WarningAmberDark.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(sem.caution.copy(alpha = 0.09f))
+            .border(0.75.dp, sem.caution.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Default.LinkOff, contentDescription = null, tint = WarningAmberDark)
-        Spacer(modifier = Modifier.width(12.dp))
+        Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = sem.caution, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(10.dp))
         Text(
             text = message,
             style = MaterialTheme.typography.bodySmall,
@@ -251,31 +250,30 @@ fun ConnectionRequiredNotice(
         )
         if (onConnect != null) {
             Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = onConnect, enabled = !isConnecting) {
+            Button(
+                onClick = onConnect,
+                enabled = !isConnecting,
+                shape = RoundedCornerShape(10.dp)
+            ) {
                 if (isConnecting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
+                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                 } else {
-                    Icon(Icons.Default.Cable, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Cable, contentDescription = null, modifier = Modifier.size(14.dp))
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (isConnecting) "Connecting" else "Connect", style = MaterialTheme.typography.labelMedium)
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(if (isConnecting) "Linking" else "Connect", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
 }
 
-/** Uppercase section caption used above groups of controls. */
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text.uppercase(),
         modifier = modifier,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.primary
+        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
     )
 }
