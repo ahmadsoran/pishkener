@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import com.pishkener.app.MainActivity
 import com.pishkener.app.PishkenerApplication
 import com.pishkener.app.domain.pid.StandardPids
+import com.pishkener.app.translation.TranslationManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,7 +55,7 @@ class PishkenerObdService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        val initial = buildNotification("Live OBD-II link active")
+        val initial = buildNotification(TranslationManager.t("notification.initial"))
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -84,9 +85,9 @@ class PishkenerObdService : Service() {
                     val qpsPart = if (qps > 0f) " · ${String.format("%.0f", qps)} q/s" else ""
                     "$speed km/h · $rpm RPM$ectPart$qpsPart"
                 } else if (health.isSocketConnected && !health.isEcuResponding) {
-                    "Adapter linked · Waiting for ignition / ECU"
+                    TranslationManager.t("notification.waiting_ecu")
                 } else {
-                    "OBD-II session active"
+                    TranslationManager.t("notification.session_active")
                 }
                 runCatching { manager.notify(NOTIFICATION_ID, buildNotification(text)) }
                 delay(1_000L)
@@ -112,7 +113,7 @@ class PishkenerObdService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Pishkener Telemetry")
+            .setContentTitle(TranslationManager.t("notification.title"))
             .setContentText(contentText)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentIntent(pendingIntent)
@@ -126,10 +127,10 @@ class PishkenerObdService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Pishkener Vehicle Telemetry",
+                TranslationManager.t("notification.channel_name"),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Live vehicle telemetry while connected to an OBD-II adapter"
+                description = TranslationManager.t("notification.channel_desc")
             }
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)

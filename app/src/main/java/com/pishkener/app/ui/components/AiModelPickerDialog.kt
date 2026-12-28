@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.ai.AiProvider
+import com.pishkener.app.translation.TranslationManager
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.ErrorRedDark
 import kotlinx.coroutines.launch
 
@@ -86,7 +88,7 @@ fun ProviderModelSelector(
             error = null
             val res = repository.refreshModelsForProvider(provider)
             isLoading = false
-            res.onFailure { error = it.message ?: "Failed to load models" }
+            res.onFailure { error = it.message ?: TranslationManager.t("model_picker.failed_load") }
         }
     }
 
@@ -102,13 +104,14 @@ fun ProviderModelSelector(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Selected: $savedModelFlowValue",
+                    text = tr("model_picker.selected", "model" to savedModelFlowValue),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = if (models.isEmpty()) "No models loaded yet" else "${models.size} models from ${provider.shortName} API",
+                    text = if (models.isEmpty()) tr("model_picker.no_models")
+                    else tr("model_picker.models_count", "count" to models.size, "provider" to provider.localizedShortName()),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -122,14 +125,14 @@ fun ProviderModelSelector(
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Fetch models", fontSize = 12.sp)
+                    Text(tr("model_picker.fetch_models"), fontSize = 12.sp)
                 }
             }
         }
 
         if (keyFlow.isBlank()) {
             Text(
-                text = "Enter and save your ${provider.displayName} API key first to load its available models.",
+                text = tr("model_picker.enter_key_first", "provider" to provider.localizedDisplayName()),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 6.dp)
@@ -149,7 +152,7 @@ fun ProviderModelSelector(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Filter models...") },
+                placeholder = { Text(tr("model_picker.filter_placeholder")) },
                 singleLine = true,
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
@@ -219,7 +222,7 @@ fun ProviderModelSelector(
 
         if (!showAll && query.isBlank() && filtered.size > collapsedCount) {
             TextButton(onClick = { showAll = true }) {
-                Text("Show all ${filtered.size} models")
+                Text(tr("model_picker.show_all", "count" to filtered.size))
             }
         }
     }
@@ -237,8 +240,8 @@ fun AiModelPickerDialog(
     var provider by remember { mutableStateOf(activeProvider) }
 
     PishkenerDialog(
-        title = "AI Provider & Model",
-        subtitle = "Switch between Gemini, OpenAI, and Anthropic models",
+        title = tr("model_picker.title"),
+        subtitle = tr("model_picker.subtitle"),
         icon = Icons.Default.AutoAwesome,
         maxHeightFraction = 0.85f,
         onDismissRequest = onDismiss,
@@ -249,7 +252,7 @@ fun AiModelPickerDialog(
                 horizontalArrangement = Arrangement.End
             ) {
                 OutlinedButton(onClick = onDismiss) {
-                    Text("Done")
+                    Text(tr("common.done"))
                 }
             }
         }
@@ -265,7 +268,7 @@ fun AiModelPickerDialog(
                         provider = p
                         repository.saveAiProvider(p)
                     },
-                    label = { Text(p.shortName, fontSize = 11.sp, maxLines = 1) },
+                    label = { Text(p.localizedShortName(), fontSize = 11.sp, maxLines = 1) },
                     modifier = Modifier.weight(1f),
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,

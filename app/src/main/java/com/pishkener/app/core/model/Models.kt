@@ -44,10 +44,18 @@ enum class TransportType {
     WIFI_TCP
 }
 
-enum class PollingProfile(val label: String, val subtitle: String, val fastDelayMs: Long, val liveTimeoutMs: Long, val allowMultiPid: Boolean) {
-    REALTIME("Realtime", "Lowest latency · CAN multi-PID", 0L, 650L, true),
-    BALANCED("Balanced", "Smooth refresh · lower bus load", 25L, 900L, true),
-    COMPATIBILITY("Compat", "Single-PID for clone adapters", 60L, 1400L, false)
+enum class PollingProfile(
+    val labelKey: String,
+    val subtitleKey: String,
+    val label: String,
+    val subtitle: String,
+    val fastDelayMs: Long,
+    val liveTimeoutMs: Long,
+    val allowMultiPid: Boolean
+) {
+    REALTIME("polling_profile.realtime_label", "polling_profile.realtime_subtitle", "Realtime", "Lowest latency · CAN multi-PID", 0L, 650L, true),
+    BALANCED("polling_profile.balanced_label", "polling_profile.balanced_subtitle", "Balanced", "Smooth refresh · lower bus load", 25L, 900L, true),
+    COMPATIBILITY("polling_profile.compatibility_label", "polling_profile.compatibility_subtitle", "Compat", "Single-PID for clone adapters", 60L, 1400L, false)
 }
 
 enum class PollingFocus {

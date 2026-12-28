@@ -1,5 +1,6 @@
 package com.pishkener.app.domain.ai
 
+import com.pishkener.app.translation.TranslationManager
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -64,14 +65,14 @@ object AgenticTools {
     }
 
     fun displayLabel(toolName: String, args: JSONObject): String = when (toolName) {
-        TOOL_VEHICLE_PROFILE -> "Checked vehicle profile"
-        TOOL_LIVE_TELEMETRY -> "Read live telemetry"
-        TOOL_READ_DTCS -> "Scanned trouble codes (DTCs)"
-        TOOL_SAVED_LOGS -> "Loaded saved diagnostic logs"
+        TOOL_VEHICLE_PROFILE -> TranslationManager.t("ai.tools.vehicle_profile")
+        TOOL_LIVE_TELEMETRY -> TranslationManager.t("ai.tools.live_telemetry")
+        TOOL_READ_DTCS -> TranslationManager.t("ai.tools.read_dtcs")
+        TOOL_SAVED_LOGS -> TranslationManager.t("ai.tools.saved_logs")
         TOOL_RUN_OBD -> {
             val cmd = args.optString("command", "").ifBlank { "OBD" }
             val purpose = args.optString("purpose", "").trim()
-            if (purpose.isNotBlank()) "$purpose ($cmd)" else "Executed $cmd"
+            if (purpose.isNotBlank()) "$purpose ($cmd)" else TranslationManager.t("ai.tools.executed_cmd", "command" to cmd)
         }
         else -> toolName
     }

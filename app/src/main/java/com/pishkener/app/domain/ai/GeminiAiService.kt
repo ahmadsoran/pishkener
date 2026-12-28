@@ -6,6 +6,8 @@ import com.pishkener.app.core.database.entity.FreezeFrameEntity
 import com.pishkener.app.core.database.entity.VehicleEntity
 import com.pishkener.app.core.model.AIDiagnosisResponse
 import com.pishkener.app.core.model.LiveSensorValue
+import com.pishkener.app.translation.AppLanguage
+import com.pishkener.app.translation.TranslationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -56,6 +58,30 @@ enum class AiProvider(
             OPENAI -> "platform.openai.com/api-keys"
             ANTHROPIC -> "console.anthropic.com"
         }
+
+    fun localizedDisplayName(): String = TranslationManager.t(
+        when (this) {
+            GEMINI -> "ai_provider.gemini_display"
+            OPENAI -> "ai_provider.openai_display"
+            ANTHROPIC -> "ai_provider.anthropic_display"
+        }
+    ).let { if (it.startsWith("ai_provider.")) displayName else it }
+
+    fun localizedShortName(): String = TranslationManager.t(
+        when (this) {
+            GEMINI -> "ai_provider.gemini_short"
+            OPENAI -> "ai_provider.openai_short"
+            ANTHROPIC -> "ai_provider.anthropic_short"
+        }
+    ).let { if (it.startsWith("ai_provider.")) shortName else it }
+
+    fun localizedKeyHelpText(): String = TranslationManager.t(
+        when (this) {
+            GEMINI -> "ai_provider.gemini_help"
+            OPENAI -> "ai_provider.openai_help"
+            ANTHROPIC -> "ai_provider.anthropic_help"
+        }
+    ).let { if (it.startsWith("ai_provider.")) keyHelpText else it }
 
     companion object {
         fun fromId(id: String?): AiProvider {
@@ -111,7 +137,8 @@ data class DiagnosticEnvelope(
 class GeminiAiService(
     private var apiKey: String = "",
     private var selectedModel: GeminiModel = GeminiModel.GEMINI_3_8_FLASH,
-    private var customModelId: String? = null
+    private var customModelId: String? = null,
+    private val languageProvider: () -> AppLanguage = { TranslationManager.currentLanguage }
 ) {
     private val fastProbeClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
@@ -211,7 +238,9 @@ class GeminiAiService(
     ): Result<String> = withContext(Dispatchers.IO) {
         val key = keyToTest.trim()
         if (key.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("${provider.displayName} API Key cannot be blank"))
+            return@withContext Result.failure(
+                IllegalArgumentException(TranslationManager.t("ai.errors.key_blank", "provider" to provider.localizedDisplayName()))
+            )
         }
 
         try {
@@ -221,12 +250,12 @@ class GeminiAiService(
                     val request = Request.Builder().url(url).get().build()
                     val response = standardClient.newCall(request).execute()
                     if (response.isSuccessful) {
-                        Result.success("Google Gemini API Key is valid and active")
+                        Result.success(TranslationManager.t("ai.errors.key_valid_gemini"))
                     } else {
                         val msg = when (response.code) {
-                            400, 403 -> "Invalid Gemini API Key or API not enabled (${response.code})"
-                            429 -> "Gemini API Key valid, but quota exceeded (${response.code})"
-                            else -> "Gemini API returned HTTP ${response.code}"
+                            400, 403 -> TranslationManager.t("ai.errors.key_invalid", "provider" to provider.localizedDisplayName(), "code" to response.code)
+                            429 -> TranslationManager.t("ai.errors.key_quota", "provider" to provider.localizedDisplayName(), "code" to response.code)
+                            else -> TranslationManager.t("ai.errors.key_http", "provider" to provider.localizedDisplayName(), "code" to response.code)
                         }
                         Result.failure(IllegalStateException(msg))
                     }
@@ -241,12 +270,12 @@ class GeminiAiService(
                         .build()
                     val response = standardClient.newCall(request).execute()
                     if (response.isSuccessful) {
-                        Result.success("OpenAI API Key verified! Connected to OpenAI.")
+                        Result.success(TranslationManager.t("ai.errors.key_valid_openai"))
                     } else {
                         val msg = when (response.code) {
-                            401, 403 -> "Invalid OpenAI API Key (${response.code})"
-                            429 -> "OpenAI API Key valid, but rate-limited or quota exceeded (${response.code})"
-                            else -> "OpenAI API returned HTTP ${response.code}"
+                            401, 403 -> TranslationManager.t("ai.errors.key_invalid", "provider" to provider.localizedDisplayName(), "code" to response.code)
+                            429 -> TranslationManager.t("ai.errors.key_quota", "provider" to provider.localizedDisplayName(), "code" to response.code)
+                            else -> TranslationManager.t("ai.errors.key_http", "provider" to provider.localizedDisplayName(), "code" to response.code)
                         }
                         Result.failure(IllegalStateException(msg))
                     }
@@ -262,12 +291,12 @@ class GeminiAiService(
                         .build()
                     val response = standardClient.newCall(request).execute()
                     if (response.isSuccessful) {
-                        Result.success("Anthropic API Key verified! Connected to Claude.")
+                        Result.success(TranslationManager.t("ai.errors.key_valid_anthropic"))
                     } else {
                         val msg = when (response.code) {
-                            401, 403 -> "Invalid Anthropic Claude API Key (${response.code})"
-                            429 -> "Anthropic API Key valid, but rate-limited (${response.code})"
-                            else -> "Anthropic API returned HTTP ${response.code}"
+                            401, 403 -> TranslationManager.t("ai.errors.key_invalid", "provider" to provider.localizedDisplayName(), "code" to response.code)
+                            429 -> TranslationManager.t("ai.errors.key_quota", "provider" to provider.localizedDisplayName(), "code" to response.code)
+                            else -> TranslationManager.t("ai.errors.key_http", "provider" to provider.localizedDisplayName(), "code" to response.code)
                         }
                         Result.failure(IllegalStateException(msg))
                     }
@@ -324,11 +353,13 @@ class GeminiAiService(
         val activeKey = getProviderApiKey(currentProvider)
         if (activeKey.isBlank()) {
             return@withContext Result.failure(
-                IllegalStateException("${currentProvider.displayName} API key is required. Please configure your key in Settings or Mechanic Assistant.")
+                IllegalStateException(TranslationManager.t("ai.errors.missing_key_required", "provider" to currentProvider.localizedDisplayName()))
             )
         }
+        val langRule = TranslationManager.buildAiLanguageRule(languageProvider())
+        val enforcedPrompt = "$langRule\n\n$promptText"
         when (currentProvider) {
-            AiProvider.GEMINI -> generateGeminiContent(activeKey, promptText, preferSearch = true, jsonMode = true)
+            AiProvider.GEMINI -> generateGeminiContent(activeKey, enforcedPrompt, preferSearch = true, jsonMode = true)
             else -> generateRawContent(promptText)
         }
     }
@@ -338,13 +369,15 @@ class GeminiAiService(
         val activeKey = getProviderApiKey(currentProvider)
         if (activeKey.isBlank()) {
             return@withContext Result.failure(
-                IllegalStateException("${currentProvider.displayName} API key is required. Please configure your key in Settings or Mechanic Assistant.")
+                IllegalStateException(TranslationManager.t("ai.errors.missing_key_required", "provider" to currentProvider.localizedDisplayName()))
             )
         }
+        val langRule = TranslationManager.buildAiLanguageRule(languageProvider())
+        val enforcedPrompt = "$langRule\n\n$promptText"
         when (currentProvider) {
             AiProvider.GEMINI -> generateGeminiContent(
                 activeKey,
-                promptText,
+                enforcedPrompt,
                 preferSearch = true,
                 jsonMode = true,
                 allowSearchWithJson = true
@@ -357,24 +390,26 @@ class GeminiAiService(
         val activeKey = getProviderApiKey(currentProvider)
         if (activeKey.isBlank()) {
             return@withContext Result.failure(
-                IllegalStateException("${currentProvider.displayName} API key is required. Please configure your key in Settings or Mechanic Assistant.")
+                IllegalStateException(TranslationManager.t("ai.errors.missing_key_required", "provider" to currentProvider.localizedDisplayName()))
             )
         }
+        val langRule = TranslationManager.buildAiLanguageRule(languageProvider())
+        val systemPrompt = "$langRule\n\nYou are an expert automotive diagnostics & OBD-II protocol engineer."
 
         when (currentProvider) {
-            AiProvider.GEMINI -> generateGeminiContent(activeKey, promptText, preferSearch = true, jsonMode = false)
+            AiProvider.GEMINI -> generateGeminiContent(activeKey, "$langRule\n\n$promptText", preferSearch = true, jsonMode = false)
             AiProvider.OPENAI -> generateOpenAiCompatibleContent(
                 provider = AiProvider.OPENAI,
                 baseUrl = "https://api.openai.com/v1",
                 apiKey = activeKey,
                 modelsToTry = listOf(getProviderModel(AiProvider.OPENAI)),
-                systemPrompt = "You are an expert automotive diagnostics & OBD-II protocol engineer.",
+                systemPrompt = systemPrompt,
                 userPrompt = promptText
             )
             AiProvider.ANTHROPIC -> generateAnthropicContent(
                 apiKey = activeKey,
                 modelsToTry = listOf(getProviderModel(AiProvider.ANTHROPIC)),
-                systemPrompt = "You are an expert automotive diagnostics & OBD-II protocol engineer.",
+                systemPrompt = systemPrompt,
                 userPrompt = promptText
             )
         }
@@ -609,7 +644,7 @@ class GeminiAiService(
         val activeKey = getProviderApiKey(currentProvider)
         if (activeKey.isBlank()) {
             return@withContext Result.failure(
-                IllegalStateException("${currentProvider.displayName} API Key is required to analyze vehicle health. Tap 'Set Key' to configure your key.")
+                IllegalStateException(TranslationManager.t("ai.errors.missing_key_health", "provider" to currentProvider.localizedDisplayName()))
             )
         }
 
@@ -621,7 +656,13 @@ class GeminiAiService(
 
         if (rawResult.isFailure) {
             return@withContext Result.failure(
-                IllegalStateException("Failed to generate AI diagnostic report via ${currentProvider.displayName}: ${rawResult.exceptionOrNull()?.message}")
+                IllegalStateException(
+                    TranslationManager.t(
+                        "ai.errors.report_failed",
+                        "provider" to currentProvider.localizedDisplayName(),
+                        "error" to (rawResult.exceptionOrNull()?.message ?: "")
+                    )
+                )
             )
         }
 
@@ -630,7 +671,15 @@ class GeminiAiService(
             val parsedResponse = json.decodeFromString<AIDiagnosisResponse>(cleanedJson)
             Result.success(parsedResponse)
         } catch (e: Exception) {
-            Result.failure(IllegalStateException("Failed to parse ${currentProvider.displayName} diagnostic JSON: ${e.message}"))
+            Result.failure(
+                IllegalStateException(
+                    TranslationManager.t(
+                        "ai.errors.json_parse_failed",
+                        "provider" to currentProvider.localizedDisplayName(),
+                        "error" to (e.message ?: "")
+                    )
+                )
+            )
         }
     }
 
@@ -658,7 +707,13 @@ class GeminiAiService(
             "No active or stored DTCs recorded in current session"
         }
 
+        val lang = languageProvider()
+        val langRule = TranslationManager.buildAiLanguageRule(lang)
         return """
+        $langRule
+
+        Write all human-readable JSON string values (executiveSummary, rootCauseAnalysis, primaryComponentFailure, repair step title/instruction/toolsRequired, partsRequired.partName, safetyWarnings) in ${lang.title}. Keep all JSON keys and enum literals (DIY_EASY, DIY_INTERMEDIATE, PROFESSIONAL_SHOP, IMMEDIATE_SAFETY, HIGH_PRIORITY, PREVENTATIVE_MAINTENANCE) strictly in English.
+
         You are a Master ASE-Certified Automotive Diagnostic Technician.
         Analyze the following real vehicle diagnostic envelope and output a strict JSON object conforming to AIDiagnosisResponse.
         Do NOT invent fake telemetry readings if the OBD-II adapter is disconnected; base your health assessment honestly on the vehicle profile, any recorded DTCs, live readings (if connected), and known OEM service points for this exact powertrain.

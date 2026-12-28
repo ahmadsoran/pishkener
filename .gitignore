@@ -27,6 +27,7 @@ secrets.properties
 # Keystores & Signing credentials
 *.jks
 *.keystore
+keystore.properties
 signing/
 
 # Proguard / R8 mapping and seed files

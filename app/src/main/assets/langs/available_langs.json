@@ -1,0 +1,38 @@
+[
+  {
+    "code": "en",
+    "title": "English",
+    "path": "EN.json",
+    "direction": "ltr"
+  },
+  {
+    "code": "ckb",
+    "title": "کوردی (سۆرانی)",
+    "path": "CKB.json",
+    "direction": "rtl"
+  },
+  {
+    "code": "ar",
+    "title": "العربية",
+    "path": "AR.json",
+    "direction": "rtl"
+  },
+  {
+    "code": "fr",
+    "title": "Français",
+    "path": "FR.json",
+    "direction": "ltr"
+  },
+  {
+    "code": "es",
+    "title": "Español",
+    "path": "ES.json",
+    "direction": "ltr"
+  },
+  {
+    "code": "de",
+    "title": "Deutsch",
+    "path": "DE.json",
+    "direction": "ltr"
+  }
+]

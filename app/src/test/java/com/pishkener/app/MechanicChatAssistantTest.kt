@@ -3,6 +3,7 @@ package com.pishkener.app
 import com.pishkener.app.core.model.MessageRole
 import com.pishkener.app.domain.ai.ChatMessage
 import com.pishkener.app.domain.ai.MechanicChatAssistant
+import com.pishkener.app.translation.AppLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -90,6 +91,23 @@ class MechanicChatAssistantTest {
         assertEquals(1, sanitized.size)
         assertEquals(MessageRole.USER, sanitized[0].role)
         assertTrue(sanitized[0].text.contains("Check code P0300\n\nRetrying: what could cause P0300 random misfires?"))
+    }
+
+    @Test
+    fun testSystemInstructionEnforcesSelectedLanguage() {
+        val kurdish = AppLanguage(code = "ckb", title = "کوردی (سۆرانی)", path = "CKB.json", direction = "rtl")
+        val assistant = MechanicChatAssistant(languageProvider = { kurdish })
+
+        val sysPrompt = assistant.buildSystemInstruction(
+            linkState = "Offline",
+            liveSensors = emptyMap(),
+            dtcs = emptyList(),
+            selectedLogs = emptyList()
+        )
+
+        assertTrue(sysPrompt.contains("کوردی (سۆرانی)"))
+        assertTrue(sysPrompt.contains("ckb"))
+        assertTrue(sysPrompt.contains("even if the user writes their prompt in a different language"))
     }
 }
 

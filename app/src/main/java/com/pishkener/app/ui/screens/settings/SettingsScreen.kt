@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Cable
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -64,11 +65,17 @@ import com.pishkener.app.core.model.PollingProfile
 import com.pishkener.app.core.model.TransportType
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.ai.AiProvider
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.TranslationManager
+import com.pishkener.app.translation.currentLanguage
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.ObdConnectionHealthDialog
+import com.pishkener.app.ui.components.PishkenerDialog
 import com.pishkener.app.ui.components.ProviderModelSelector
 import com.pishkener.app.ui.components.SectionLabel
 import com.pishkener.app.ui.components.StatusDot
+import com.pishkener.app.ui.components.StatusPill
 import com.pishkener.app.ui.components.VehicleProfileDialog
 import com.pishkener.app.ui.theme.LocalPishkenerColors
 import kotlinx.coroutines.launch
@@ -119,6 +126,10 @@ fun SettingsScreen(
 
     var showInspector by remember { mutableStateOf(false) }
     var showGarage by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
+    var languageError by remember { mutableStateOf<String?>(null) }
+    val availableLanguages by TranslationManager.availableLanguages.collectAsState()
+    val activeLang = currentLanguage()
     var btDevices by remember { mutableStateOf<List<BluetoothDeviceInfo>>(emptyList()) }
     var showBtMenu by remember { mutableStateOf(false) }
     var wifiHost by remember(savedWifiHost) { mutableStateOf(savedWifiHost) }
@@ -126,6 +137,57 @@ fun SettingsScreen(
 
     if (showInspector) ObdConnectionHealthDialog(repository = repository, onDismiss = { showInspector = false })
     if (showGarage) VehicleProfileDialog(repository = repository, onDismiss = { showGarage = false })
+    if (showLanguageDialog) {
+        PishkenerDialog(
+            title = tr("settings.language.dialog_title"),
+            subtitle = tr("settings.language.dialog_subtitle"),
+            icon = Icons.Rounded.Language,
+            onDismissRequest = { showLanguageDialog = false },
+            actions = {
+                OutlinedButton(onClick = { showLanguageDialog = false }, shape = RoundedCornerShape(10.dp)) {
+                    Text(tr("common.close"))
+                }
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                availableLanguages.forEach { lang ->
+                    val selected = lang.path.equals(activeLang.path, ignoreCase = true) &&
+                        lang.code.equals(activeLang.code, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val res = TranslationManager.selectLanguage(lang)
+                                languageError = if (res.isFailure) lang.path else null
+                                showLanguageDialog = false
+                            }
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selected,
+                            onClick = {
+                                val res = TranslationManager.selectLanguage(lang)
+                                languageError = if (res.isFailure) lang.path else null
+                                showLanguageDialog = false
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = lang.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(
+                            text = tr(if (lang.isRtl) "settings.language.rtl_badge" else "settings.language.ltr_badge"),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -143,9 +205,9 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = tr("common.back"))
             }
-            Text("Settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+            Text(tr("settings.title"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
         }
         HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
 
@@ -157,14 +219,46 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Appearance & Garage
-            SectionLabel("General")
+            SectionLabel(tr("settings.section_general"))
             DiagnosticCard(padding = 12.dp) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Dark Theme", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text(if (isDarkMode) "Carbon graphite instrument UI" else "High-contrast daylight UI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("settings.dark_theme"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            tr(if (isDarkMode) "settings.dark_theme_on" else "settings.dark_theme_off"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     Switch(checked = isDarkMode, onCheckedChange = { repository.preferences.saveDarkMode(it) })
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showLanguageDialog = true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(tr("settings.language.title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "${activeLang.title} · ${tr(if (activeLang.isRtl) "settings.language.rtl_badge" else "settings.language.ltr_badge")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(tr("common.change"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                languageError?.let { failedPath ->
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        tr("settings.language.load_error", "path" to failedPath),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = sem.fault
+                    )
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                 Row(
@@ -177,15 +271,15 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.DirectionsCar, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Garage", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text(activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: "Manage vehicles", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("settings.garage"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: tr("settings.manage_vehicles"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text("Open", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(tr("common.open"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
 
             // OBD Adapter
-            SectionLabel("OBD-II Adapter")
+            SectionLabel(tr("settings.section_obd"))
             DiagnosticCard(padding = 12.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -204,9 +298,9 @@ fun SettingsScreen(
                         Text(
                             text = when (connState) {
                                 is ObdConnectionState.Connected -> (connState as ObdConnectionState.Connected).adapterName
-                                is ObdConnectionState.Connecting -> "Linking..."
-                                is ObdConnectionState.Error -> "Link error"
-                                ObdConnectionState.Disconnected -> "Disconnected"
+                                is ObdConnectionState.Connecting -> tr("settings.linking")
+                                is ObdConnectionState.Error -> tr("settings.link_error")
+                                ObdConnectionState.Disconnected -> tr("settings.disconnected")
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
@@ -215,13 +309,13 @@ fun SettingsScreen(
                     OutlinedButton(onClick = { showInspector = true }, shape = RoundedCornerShape(8.dp)) {
                         Icon(Icons.Rounded.Cable, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("Inspector", style = MaterialTheme.typography.labelMedium)
+                        Text(tr("settings.inspector"), style = MaterialTheme.typography.labelMedium)
                     }
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
 
-                TransportRow("Bluetooth Classic (SPP)", "Standard ELM327, OBDLink, vLinker", savedTransport == TransportType.BLUETOOTH_SPP) {
+                TransportRow(tr("settings.transport_bt_spp_title"), tr("settings.transport_bt_spp_sub"), savedTransport == TransportType.BLUETOOTH_SPP) {
                     repository.setTransport(TransportType.BLUETOOTH_SPP)
                 }
                 if (savedTransport == TransportType.BLUETOOTH_SPP || savedTransport == TransportType.BLE_UART) {
@@ -231,18 +325,18 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (savedAddress.isNotBlank()) savedAddress else "Auto-detect OBD device",
+                            text = if (savedAddress.isNotBlank()) savedAddress else tr("settings.auto_detect_device"),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedButton(onClick = { btDevices = repository.getPairedBluetoothDevices(); showBtMenu = true }, shape = RoundedCornerShape(8.dp)) {
-                            Text("Pick Device", fontSize = 11.sp)
+                            Text(tr("settings.pick_device"), fontSize = 11.sp)
                         }
                     }
                     DropdownMenu(expanded = showBtMenu, onDismissRequest = { showBtMenu = false }) {
                         if (btDevices.isEmpty()) {
                             DropdownMenuItem(
-                                text = { Text("No paired devices — open Bluetooth") },
+                                text = { Text(tr("settings.no_paired_devices")) },
                                 onClick = {
                                     showBtMenu = false
                                     context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
@@ -267,39 +361,41 @@ fun SettingsScreen(
                     }
                 }
 
-                TransportRow("Bluetooth LE (GATT)", "Vgate, vLinker, HM-10 BLE adapters", savedTransport == TransportType.BLE_UART) {
+                TransportRow(tr("settings.transport_ble_title"), tr("settings.transport_ble_sub"), savedTransport == TransportType.BLE_UART) {
                     repository.setTransport(TransportType.BLE_UART)
                 }
-                TransportRow("WiFi TCP", "Default 192.168.0.10:35000", savedTransport == TransportType.WIFI_TCP) {
+                TransportRow(tr("settings.transport_wifi_title"), tr("settings.transport_wifi_sub"), savedTransport == TransportType.WIFI_TCP) {
                     repository.setTransport(TransportType.WIFI_TCP)
                 }
                 if (savedTransport == TransportType.WIFI_TCP) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(start = 42.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = wifiHost,
-                            onValueChange = { wifiHost = it; repository.preferences.saveWifiConfig(it, wifiPort.toIntOrNull() ?: 35000) },
-                            label = { Text("Host") },
-                            singleLine = true,
-                            modifier = Modifier.weight(2f)
-                        )
-                        OutlinedTextField(
-                            value = wifiPort,
-                            onValueChange = { wifiPort = it; repository.preferences.saveWifiConfig(wifiHost, it.toIntOrNull() ?: 35000) },
-                            label = { Text("Port") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+                    LtrContent {
+                        Row(modifier = Modifier.fillMaxWidth().padding(start = 42.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = wifiHost,
+                                onValueChange = { wifiHost = it; repository.preferences.saveWifiConfig(it, wifiPort.toIntOrNull() ?: 35000) },
+                                label = { Text(tr("settings.wifi_host")) },
+                                singleLine = true,
+                                modifier = Modifier.weight(2f)
+                            )
+                            OutlinedTextField(
+                                value = wifiPort,
+                                onValueChange = { wifiPort = it; repository.preferences.saveWifiConfig(wifiHost, it.toIntOrNull() ?: 35000) },
+                                label = { Text(tr("settings.wifi_port")) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
-                TransportRow("USB Serial (OTG)", "Wired FTDI / CP210x / CH340 cables", savedTransport == TransportType.USB_SERIAL) {
+                TransportRow(tr("settings.transport_usb_title"), tr("settings.transport_usb_sub"), savedTransport == TransportType.USB_SERIAL) {
                     repository.setTransport(TransportType.USB_SERIAL)
                 }
-                TransportRow("Demo Simulator (Bench Test)", "Preview live gauges & AI without a car", savedTransport == TransportType.MOCK) {
+                TransportRow(tr("settings.transport_mock_title"), tr("settings.transport_mock_sub"), savedTransport == TransportType.MOCK) {
                     repository.setTransport(TransportType.MOCK)
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                Text("Polling Profile", style = MaterialTheme.typography.labelLarge)
+                Text(tr("settings.polling_profile"), style = MaterialTheme.typography.labelLarge)
                 Spacer(modifier = Modifier.height(6.dp))
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     PollingProfile.entries.forEachIndexed { idx, prof ->
@@ -307,44 +403,48 @@ fun SettingsScreen(
                             selected = savedPollingProfile == prof,
                             onClick = { repository.preferences.savePollingProfile(prof) },
                             shape = SegmentedButtonDefaults.itemShape(idx, PollingProfile.entries.size),
-                            label = { Text(prof.label, style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                            label = { Text(tr(prof.labelKey), style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                         )
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(savedPollingProfile.subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr(savedPollingProfile.subtitleKey), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             // AI Provider Settings
-            SectionLabel("AI Mechanic")
+            SectionLabel(tr("settings.section_ai"))
             DiagnosticCard(padding = 12.dp) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AiProvider.entries.forEach { p ->
                         FilterChip(
                             selected = selectedProvider == p,
                             onClick = { selectedProvider = p; repository.saveAiProvider(p) },
-                            label = { Text(p.shortName, fontSize = 11.sp, maxLines = 1) },
+                            label = { Text(p.localizedShortName(), fontSize = 11.sp, maxLines = 1) },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = apiKeyText,
-                    onValueChange = { apiKeyText = it; keyFeedback = null },
-                    label = { Text("${selectedProvider.shortName} API Key") },
-                    placeholder = { Text(selectedProvider.keyPlaceholder) },
-                    visualTransformation = if (maskKey) PasswordVisualTransformation() else VisualTransformation.None,
-                    leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    trailingIcon = {
-                        IconButton(onClick = { maskKey = !maskKey }) {
-                            Icon(if (maskKey) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                LtrContent {
+                    OutlinedTextField(
+                        value = apiKeyText,
+                        onValueChange = { apiKeyText = it; keyFeedback = null },
+                        label = { Text(tr("settings.api_key_label", "provider" to selectedProvider.localizedShortName())) },
+                        placeholder = { Text(selectedProvider.keyPlaceholder) },
+                        visualTransformation = if (maskKey) PasswordVisualTransformation() else VisualTransformation.None,
+                        leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            IconButton(onClick = { maskKey = !maskKey }) {
+                                Icon(if (maskKey) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
+                val verifiedSavedText = tr("settings.verified_saved")
+                val invalidKeyText = tr("settings.invalid_key")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(
                         onClick = {
@@ -353,15 +453,15 @@ fun SettingsScreen(
                                 testingKey = true
                                 val res = repository.validateAiProviderKey(selectedProvider, apiKeyText)
                                 testingKey = false
-                                keyFeedback = if (res.isSuccess) "Verified & saved" to false
-                                else (res.exceptionOrNull()?.message ?: "Invalid key") to true
+                                keyFeedback = if (res.isSuccess) verifiedSavedText to false
+                                else (res.exceptionOrNull()?.message ?: invalidKeyText) to true
                             }
                         },
                         enabled = !testingKey && apiKeyText.isNotBlank(),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         if (testingKey) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                        else Text("Save & Verify")
+                        else Text(tr("settings.save_verify"))
                     }
                     keyFeedback?.let { (msg, err) ->
                         Text(msg, style = MaterialTheme.typography.labelSmall, color = if (err) sem.fault else sem.live)
@@ -375,8 +475,8 @@ fun SettingsScreen(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Live AI Tools", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text("Let chat read sensors, DTCs, and logs", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("settings.live_tools_title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(tr("settings.live_tools_sub"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(
                         checked = liveToolsEnabled,
@@ -388,8 +488,8 @@ fun SettingsScreen(
                 }
                 Row(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-run Read-Only OBD", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text("Writes/clears always prompt confirmation", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("settings.auto_run_title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(tr("settings.auto_run_sub"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(
                         checked = autoRunReadOnly,

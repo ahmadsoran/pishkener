@@ -65,6 +65,9 @@ import com.pishkener.app.core.database.entity.VehicleCommandEntity
 import com.pishkener.app.core.model.ObdConnectionState
 import com.pishkener.app.core.model.Severity
 import com.pishkener.app.data.PishkenerRepository
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.TranslationManager
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.components.ConnectionRequiredNotice
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.ObdCommandConfirmDialog
@@ -134,7 +137,7 @@ fun DiagnosticsScreen(
                 TerminalLogEntry(
                     timestamp = ts,
                     command = cmd,
-                    response = res.getOrNull() ?: (res.exceptionOrNull()?.message ?: "Error"),
+                    response = res.getOrNull() ?: (res.exceptionOrNull()?.message ?: TranslationManager.t("common.error")),
                     isError = res.isFailure
                 )
             )
@@ -165,7 +168,7 @@ fun DiagnosticsScreen(
                         if (cmd.category == CommandCategory.DTC_CLEAR) detectedDtcs = emptyList()
                         res.getOrThrow() to false
                     } else {
-                        (res.exceptionOrNull()?.message ?: "Command failed") to true
+                        (res.exceptionOrNull()?.message ?: TranslationManager.t("diagnostics.command_failed")) to true
                     }
                 }
             },
@@ -175,20 +178,22 @@ fun DiagnosticsScreen(
 
     pendingRawCmd?.let { cmd ->
         ObdCommandConfirmDialog(
-            commandName = "Raw Command",
+            commandName = tr("diagnostics.raw_command"),
             commandHex = cmd,
             enabled = actionsEnabled,
-            description = "Sent directly to the vehicle ECU.",
+            description = tr("diagnostics.raw_command_desc"),
             onConfirm = { pendingRawCmd = null; executeRaw(cmd) },
             onDismiss = { pendingRawCmd = null }
         )
     }
 
     if (showClearConfirm) {
+        val clearedMsg = tr("diagnostics.codes_cleared")
+        val clearFailedMsg = tr("diagnostics.clear_failed")
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("Clear trouble codes?") },
-            text = { Text("Sends SAE J1979 Mode 04 to erase DTCs and freeze frame data. Ignition should be ON with engine OFF.") },
+            title = { Text(tr("diagnostics.clear_dialog_title")) },
+            text = { Text(tr("diagnostics.clear_dialog_body")) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -197,16 +202,16 @@ fun DiagnosticsScreen(
                             val res = repository.clearDiagnosticCodesGeneric()
                             if (res.isSuccess) {
                                 detectedDtcs = emptyList()
-                                feedback = "Codes cleared" to false
+                                feedback = clearedMsg to false
                             } else {
-                                feedback = (res.exceptionOrNull()?.message ?: "Clear failed") to true
+                                feedback = (res.exceptionOrNull()?.message ?: clearFailedMsg) to true
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = sem.fault)
-                ) { Text("Clear Mode 04") }
+                ) { Text(tr("diagnostics.clear_confirm")) }
             },
-            dismissButton = { TextButton(onClick = { showClearConfirm = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { showClearConfirm = false }) { Text(tr("common.cancel")) } }
         )
     }
 
@@ -217,12 +222,17 @@ fun DiagnosticsScreen(
             .padding(top = 8.dp)
     ) {
         ScreenHeader(
-            title = "Scan",
-            subtitle = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: "Diagnostics & Controls"
+            title = tr("diagnostics.title"),
+            subtitle = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: tr("diagnostics.default_subtitle")
         )
 
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            listOf("Faults", "OEM", "Tuning", "Terminal").forEachIndexed { idx, label ->
+            listOf(
+                tr("diagnostics.tab_faults"),
+                tr("diagnostics.tab_oem"),
+                tr("diagnostics.tab_tuning"),
+                tr("diagnostics.tab_terminal")
+            ).forEachIndexed { idx, label ->
                 SegmentedButton(
                     selected = selectedTab == idx,
                     onClick = { selectedTab = idx },
@@ -245,7 +255,7 @@ fun DiagnosticsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(msg, style = MaterialTheme.typography.labelSmall, color = if (isErr) sem.fault else sem.live, modifier = Modifier.weight(1f))
-                Text("Dismiss", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.clickable { feedback = null })
+                Text(tr("common.dismiss"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.clickable { feedback = null })
             }
         }
 
@@ -262,7 +272,7 @@ fun DiagnosticsScreen(
                             ConnectionRequiredNotice(
                                 isConnecting = connState is ObdConnectionState.Connecting,
                                 onConnect = { scope.launch { repository.connect() } },
-                                message = "Connect your OBD-II adapter to scan live fault codes."
+                                message = tr("diagnostics.connect_to_scan")
                             )
                         }
                     }
@@ -286,11 +296,11 @@ fun DiagnosticsScreen(
                                 if (isScanning) {
                                     CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Scanning...")
+                                    Text(tr("diagnostics.scanning"))
                                 } else {
                                     Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Scan DTCs")
+                                    Text(tr("diagnostics.scan_dtcs"))
                                 }
                             }
                             OutlinedButton(
@@ -300,7 +310,7 @@ fun DiagnosticsScreen(
                             ) {
                                 Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Clear")
+                                Text(tr("common.clear"))
                             }
                         }
                     }
@@ -312,8 +322,8 @@ fun DiagnosticsScreen(
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = sem.live, modifier = Modifier.size(22.dp))
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column {
-                                        Text("No trouble codes found", style = MaterialTheme.typography.titleSmall)
-                                        Text("Mode 03, 07, and 0A returned clean.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(tr("diagnostics.no_dtcs_title"), style = MaterialTheme.typography.titleSmall)
+                                        Text(tr("diagnostics.no_dtcs_subtitle"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }
@@ -326,6 +336,7 @@ fun DiagnosticsScreen(
                             Severity.MEDIUM -> sem.caution
                             else -> MaterialTheme.colorScheme.primary
                         }
+                        val askPrompt = tr("diagnostics.ask_ai_dtc_prompt", "code" to dtc.dtcCode, "title" to dtc.standardTitle)
                         DiagnosticCard(borderColor = sevColor.copy(alpha = 0.45f)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(dtc.dtcCode, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = sevColor)
@@ -337,12 +348,12 @@ fun DiagnosticsScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
-                                    onClick = { onAskAi("Diagnose fault code ${dtc.dtcCode} (${dtc.standardTitle}) on my vehicle. List likely causes and step-by-step tests.") },
+                                    onClick = { onAskAi(askPrompt) },
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(5.dp))
-                                    Text("Ask AI", style = MaterialTheme.typography.labelMedium)
+                                    Text(tr("diagnostics.ask_ai"), style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -360,10 +371,10 @@ fun DiagnosticsScreen(
                     if (oemCommands.isEmpty()) {
                         item {
                             DiagnosticCard {
-                                Text("No OEM commands saved", style = MaterialTheme.typography.titleSmall)
+                                Text(tr("diagnostics.no_oem_title"), style = MaterialTheme.typography.titleSmall)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    "Add manufacturer-specific commands (ABS, SRS, TCM, resets) via Garage → Find OEM Commands with AI.",
+                                    tr("diagnostics.no_oem_subtitle"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -371,7 +382,7 @@ fun DiagnosticsScreen(
                                 OutlinedButton(onClick = { showGarage = true }, shape = RoundedCornerShape(10.dp)) {
                                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Open Garage")
+                                    Text(tr("diagnostics.open_garage"))
                                 }
                             }
                         }
@@ -383,9 +394,11 @@ fun DiagnosticsScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(cmd.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            if (cmd.isAiUnverified) StatusPill(text = "Unverified", color = sem.caution)
+                                            if (cmd.isAiUnverified) StatusPill(text = tr("common.unverified"), color = sem.caution)
                                         }
-                                        Text(cmd.commandHex, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                        LtrContent {
+                                            Text(cmd.commandHex, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                        }
                                         Text(cmd.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
@@ -394,7 +407,7 @@ fun DiagnosticsScreen(
                                         enabled = actionsEnabled && !isRunningThis
                                     ) {
                                         if (isRunningThis) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                        else Icon(Icons.Rounded.PlayArrow, contentDescription = "Run", tint = if (actionsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+                                        else Icon(Icons.Rounded.PlayArrow, contentDescription = tr("common.run"), tint = if (actionsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
                                     }
                                 }
                             }
@@ -409,27 +422,33 @@ fun DiagnosticsScreen(
             }
 
             3 -> {
-                // TERMINAL TAB
+                // TERMINAL TAB (kept LTR for hex/AT commands and responses)
                 Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("ATI", "ATRV", "ATDP", "0100", "03").forEach { quick ->
-                            OutlinedButton(
-                                onClick = { rawInput = quick; executeRaw(quick) },
-                                enabled = actionsEnabled && !isSendingRaw,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) { Text(quick, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
+                    LtrContent {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("ATI", "ATRV", "ATDP", "0100", "03").forEach { quick ->
+                                OutlinedButton(
+                                    onClick = { rawInput = quick; executeRaw(quick) },
+                                    enabled = actionsEnabled && !isSendingRaw,
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text(quick, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
+                            }
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = rawInput,
-                            onValueChange = { rawInput = it.uppercase() },
-                            placeholder = { Text("Enter AT or hex command") },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.weight(1f)
-                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            LtrContent {
+                                OutlinedTextField(
+                                    value = rawInput,
+                                    onValueChange = { rawInput = it.uppercase() },
+                                    placeholder = { Text(tr("diagnostics.terminal_placeholder")) },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = {
                                 val cmd = rawInput.trim()
@@ -440,32 +459,36 @@ fun DiagnosticsScreen(
                             },
                             enabled = actionsEnabled && !isSendingRaw && rawInput.isNotBlank()
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = if (actionsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = tr("common.send"), tint = if (actionsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
                         }
                     }
-                    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(terminalLogs) { entry ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(sem.codeBackground)
-                                    .padding(10.dp)
-                            ) {
-                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("${entry.timestamp}  > ${entry.command}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                                        Text(entry.response, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = if (entry.isError) sem.fault else sem.codeText)
-                                    }
-                                    IconButton(
-                                        onClick = { clipboard.setText(AnnotatedString("${entry.command}\n${entry.response}")) },
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        LtrContent {
+                            LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(terminalLogs) { entry ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(sem.codeBackground)
+                                        .padding(10.dp)
+                                ) {
+                                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("${entry.timestamp}  > ${entry.command}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                            Text(entry.response, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = if (entry.isError) sem.fault else sem.codeText)
+                                        }
+                                        IconButton(
+                                            onClick = { clipboard.setText(AnnotatedString("${entry.command}\n${entry.response}")) },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = tr("common.copy"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

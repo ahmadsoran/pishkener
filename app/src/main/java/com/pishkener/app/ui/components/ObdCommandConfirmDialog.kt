@@ -28,6 +28,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.ErrorRedDark
 import com.pishkener.app.ui.theme.WarningAmberDark
 
@@ -44,7 +46,7 @@ fun ObdCommandConfirmDialog(
     safetyWarning: String? = null,
     researchSource: String? = null,
     isAiUnverified: Boolean = false,
-    confirmLabel: String = "Send to ECU",
+    confirmLabel: String = tr("obd_confirm.send_to_ecu"),
     enabled: Boolean = true,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -57,8 +59,8 @@ fun ObdCommandConfirmDialog(
     }
 
     PishkenerDialog(
-        title = "Execute ECU Command?",
-        subtitle = vehicleName?.let { "Target Vehicle: $it" } ?: "Direct ECU / OBD-II Bus Transmission",
+        title = tr("obd_confirm.title"),
+        subtitle = vehicleName?.let { tr("obd_confirm.subtitle_vehicle", "vehicle" to it) } ?: tr("obd_confirm.subtitle_default"),
         icon = Icons.Default.Warning,
         iconTint = ErrorRedDark,
         onDismissRequest = onDismiss,
@@ -74,7 +76,7 @@ fun ObdCommandConfirmDialog(
                         .weight(1f)
                         .focusRequester(cancelFocusRequester)
                 ) {
-                    Text("Cancel")
+                    Text(tr("common.cancel"))
                 }
                 Button(
                     onClick = onConfirm,
@@ -94,21 +96,23 @@ fun ObdCommandConfirmDialog(
             color = MaterialTheme.colorScheme.onSurface
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-                .padding(12.dp)
-        ) {
-            Text(
-                text = commandHex,
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
+        LtrContent {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                    .padding(12.dp)
+            ) {
+                Text(
+                    text = commandHex,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
         if (!description.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
@@ -130,7 +134,7 @@ fun ObdCommandConfirmDialog(
             ) {
                 Column {
                     Text(
-                        text = "Unverified AI research",
+                        text = tr("obd_confirm.unverified_ai"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = ErrorRedDark
@@ -138,7 +142,7 @@ fun ObdCommandConfirmDialog(
                     researchSource?.takeIf { it.isNotBlank() }?.let { source ->
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Source: $source",
+                            text = tr("common.source", "source" to source),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -165,7 +169,7 @@ fun ObdCommandConfirmDialog(
         ) {
             Text(
                 text = safetyWarning?.takeIf { it.isNotBlank() }
-                    ?: "This command is sent directly to the vehicle's ECU and may change its state. Ensure the vehicle is parked with ignition ON and engine OFF before proceeding.",
+                    ?: tr("obd_confirm.default_warning"),
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
@@ -174,7 +178,7 @@ fun ObdCommandConfirmDialog(
         if (!enabled) {
             Spacer(modifier = Modifier.height(10.dp))
             ConnectionRequiredNotice(
-                message = "OBD-II adapter is disconnected or busy with a drive test. Execution is disabled."
+                message = tr("obd_confirm.disabled_notice")
             )
         }
     }

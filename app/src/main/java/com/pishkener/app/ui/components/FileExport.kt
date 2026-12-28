@@ -36,6 +36,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.pishkener.app.translation.TranslationManager
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.CleanGreenDark
 import com.pishkener.app.ui.theme.ErrorRedDark
 import kotlinx.coroutines.CoroutineScope
@@ -79,12 +81,12 @@ class FileExporter internal constructor(
         val fileName = if (suggestedName.endsWith(".${format.extension}")) suggestedName else "$suggestedName.${format.extension}"
         val launcher = launchers[format]
         if (launcher == null) {
-            state = ExportUiState.Failed("Cannot open the file picker on this device.")
+            state = ExportUiState.Failed(TranslationManager.t("export.picker_error"))
             return
         }
         runCatching { launcher(fileName) }.onFailure {
             pending = null
-            state = ExportUiState.Failed("No file manager is available to choose a folder.")
+            state = ExportUiState.Failed(TranslationManager.t("export.no_file_manager"))
         }
     }
 
@@ -99,12 +101,12 @@ class FileExporter internal constructor(
                 withContext(Dispatchers.IO) {
                     val bytes = request.producer()
                     context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
-                        ?: error("Could not open the chosen location for writing.")
+                        ?: error(TranslationManager.t("export.write_error"))
                 }
             }
             state = result.fold(
                 onSuccess = { ExportUiState.Done(uri, displayName, request.format) },
-                onFailure = { ExportUiState.Failed(it.message ?: "Export failed.") }
+                onFailure = { ExportUiState.Failed(it.message ?: TranslationManager.t("export.failed")) }
             )
         }
     }
@@ -120,7 +122,11 @@ class FileExporter internal constructor(
         try {
             context.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "No app installed that can open ${done.format.extension.uppercase()} files.", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                context,
+                TranslationManager.t("export.no_viewer", "ext" to done.format.extension.uppercase()),
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -157,7 +163,7 @@ fun ExportResultHost(exporter: FileExporter) {
         is ExportUiState.Writing -> PishkenerDialog(
             onDismissRequest = {},
             icon = Icons.Default.FileOpen,
-            title = "Exporting…",
+            title = tr("export.exporting_title"),
             dismissible = false,
             actions = {},
             content = {
@@ -175,10 +181,10 @@ fun ExportResultHost(exporter: FileExporter) {
                 onDismissRequest = exporter::dismiss,
                 icon = Icons.Default.CheckCircle,
                 iconTint = CleanGreenDark,
-                title = "Export done",
-                subtitle = "Saved to the location you chose",
+                title = tr("export.done_title"),
+                subtitle = tr("export.done_subtitle"),
                 actions = {
-                    OutlinedButton(onClick = exporter::dismiss) { Text("Close") }
+                    OutlinedButton(onClick = exporter::dismiss) { Text(tr("common.close")) }
                     Button(
                         onClick = {
                             exporter.openExported(s)
@@ -188,7 +194,7 @@ fun ExportResultHost(exporter: FileExporter) {
                     ) {
                         Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Open")
+                        Text(tr("common.open"))
                     }
                 },
                 content = {
@@ -200,7 +206,7 @@ fun ExportResultHost(exporter: FileExporter) {
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Tap Open to view it now, or find it in your file manager.",
+                        text = tr("export.done_body"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -211,8 +217,8 @@ fun ExportResultHost(exporter: FileExporter) {
             onDismissRequest = exporter::dismiss,
             icon = Icons.Default.ErrorOutline,
             iconTint = ErrorRedDark,
-            title = "Export failed",
-            actions = { Button(onClick = exporter::dismiss) { Text("OK") } },
+            title = tr("export.failed_title"),
+            actions = { Button(onClick = exporter::dismiss) { Text(tr("common.ok")) } },
             content = {
                 Text(s.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.LocalPishkenerColors
 
 /** Shared clean modal scaffold matching the automotive instrument design language. */
@@ -261,7 +262,7 @@ fun ConnectionRequiredNotice(
                     Icon(Icons.Rounded.Cable, contentDescription = null, modifier = Modifier.size(14.dp))
                 }
                 Spacer(modifier = Modifier.width(5.dp))
-                Text(if (isConnecting) "Linking" else "Connect", style = MaterialTheme.typography.labelMedium)
+                Text(tr(if (isConnecting) "common.linking" else "common.connect"), style = MaterialTheme.typography.labelMedium)
             }
         }
     }

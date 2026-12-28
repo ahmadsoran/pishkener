@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.pishkener.app.translation.TranslationManager
 import com.pishkener.app.ui.navigation.PishkenerAppNavigation
 import com.pishkener.app.ui.theme.PishkenerTheme
 
@@ -38,6 +39,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val isDarkMode by repository.preferences.darkMode.collectAsState()
+            val translationBundle by TranslationManager.currentBundle.collectAsState()
 
             DisposableEffect(isDarkMode) {
                 enableEdgeToEdge(
@@ -53,7 +55,7 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
 
-            PishkenerTheme(darkTheme = isDarkMode) {
+            PishkenerTheme(darkTheme = isDarkMode, translationBundle = translationBundle) {
                 PishkenerAppNavigation(repository = repository)
             }
         }

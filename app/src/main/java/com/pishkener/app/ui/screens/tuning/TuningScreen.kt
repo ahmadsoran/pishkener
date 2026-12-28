@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.sp
 import com.pishkener.app.core.database.entity.EcuTuningProfileEntity
 import com.pishkener.app.core.model.ObdConnectionState
 import com.pishkener.app.data.PishkenerRepository
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.components.ConnectionRequiredNotice
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.ObdCommandConfirmDialog
@@ -68,13 +70,13 @@ fun TuningScreen(repository: PishkenerRepository) {
     pendingProfile?.let { profile ->
         ObdCommandConfirmDialog(
             commandName = profile.name,
-            commandHex = "Multi-step (${profile.profileType})",
+            commandHex = tr("tuning.multi_step", "type" to profile.profileType),
             vehicleName = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" },
-            description = profile.description + (profile.expectedEffect?.let { "\n\nExpected: $it" } ?: ""),
+            description = profile.description + (profile.expectedEffect?.let { tr("tuning.expected_effect", "effect" to it) } ?: ""),
             safetyWarning = profile.safetyWarning,
             researchSource = profile.researchSource,
             isAiUnverified = profile.isAiUnverified,
-            confirmLabel = "Apply to ECU",
+            confirmLabel = tr("tuning.apply_to_ecu"),
             enabled = isConnected && !isExecuting,
             onConfirm = {
                 pendingProfile = null
@@ -90,6 +92,7 @@ fun TuningScreen(repository: PishkenerRepository) {
         )
     }
 
+    val searchFailedMsg = tr("tuning.search_failed")
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 16.dp),
@@ -97,16 +100,16 @@ fun TuningScreen(repository: PishkenerRepository) {
     ) {
         if (!isConnected) {
             item {
-                ConnectionRequiredNotice(message = "Search works offline. Connect OBD-II to apply tuning profiles.")
+                ConnectionRequiredNotice(message = tr("tuning.connect_notice"))
             }
         }
 
         item {
             DiagnosticCard(padding = 14.dp) {
-                Text("AI Tuning Research", style = MaterialTheme.typography.titleSmall)
+                Text(tr("tuning.card_title"), style = MaterialTheme.typography.titleSmall)
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    "Checks ECU suitability for your car and looks up safe parameter profiles.",
+                    tr("tuning.card_subtitle"),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -114,8 +117,8 @@ fun TuningScreen(repository: PishkenerRepository) {
                 OutlinedTextField(
                     value = goalsText,
                     onValueChange = { goalsText = it },
-                    label = { Text("Goals (optional)") },
-                    placeholder = { Text("Stage 1, 93 octane, throttle response...") },
+                    label = { Text(tr("tuning.goals_label")) },
+                    placeholder = { Text(tr("tuning.goals_placeholder")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -127,7 +130,7 @@ fun TuningScreen(repository: PishkenerRepository) {
                         scope.launch {
                             val res = repository.searchTuningProfilesWithAi(goalsText)
                             isSearching = false
-                            if (res.isFailure) searchError = res.exceptionOrNull()?.message ?: "Search failed"
+                            if (res.isFailure) searchError = res.exceptionOrNull()?.message ?: searchFailedMsg
                         }
                     },
                     enabled = !isSearching,
@@ -137,7 +140,7 @@ fun TuningScreen(repository: PishkenerRepository) {
                     if (isSearching) CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                     else Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isSearching) "Searching..." else "Search Profiles")
+                    Text(tr(if (isSearching) "tuning.searching" else "tuning.search_profiles"))
                 }
                 searchError?.let {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -151,7 +154,7 @@ fun TuningScreen(repository: PishkenerRepository) {
                 DiagnosticCard(padding = 12.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusPill(
-                            text = if (s.recommended) "Suitable · ${s.score}/100" else "Caution · ${s.score}/100",
+                            text = tr(if (s.recommended) "tuning.suitable_score" else "tuning.caution_score", "score" to s.score),
                             color = if (s.recommended) sem.live else sem.caution
                         )
                     }
@@ -172,7 +175,9 @@ fun TuningScreen(repository: PishkenerRepository) {
         executeLog?.let { log ->
             item {
                 DiagnosticCard(containerColor = sem.codeBackground, padding = 12.dp) {
-                    Text(log, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = sem.codeText)
+                    LtrContent {
+                        Text(log, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = sem.codeText)
+                    }
                 }
             }
         }
@@ -183,7 +188,7 @@ fun TuningScreen(repository: PishkenerRepository) {
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(profile.name, style = MaterialTheme.typography.titleSmall)
-                            if (profile.isAiUnverified) StatusPill(text = "Unverified", color = sem.caution)
+                            if (profile.isAiUnverified) StatusPill(text = tr("common.unverified"), color = sem.caution)
                         }
                         Text(profile.profileType, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
@@ -194,7 +199,7 @@ fun TuningScreen(repository: PishkenerRepository) {
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(3.dp))
-                        Text("Apply", style = MaterialTheme.typography.labelMedium)
+                        Text(tr("tuning.apply"), style = MaterialTheme.typography.labelMedium)
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))

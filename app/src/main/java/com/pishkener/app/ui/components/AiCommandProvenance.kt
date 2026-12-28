@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pishkener.app.core.database.entity.VehicleCommandEntity
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.ErrorRedDark
 
 /** Shows unverified badge and research citation for AI-imported OEM commands. */
@@ -25,7 +26,7 @@ fun AiCommandProvenanceBlock(cmd: VehicleCommandEntity, modifier: Modifier = Mod
         enabled = false,
         label = {
             Text(
-                "Unverified — may be wrong",
+                tr("provenance.unverified_chip"),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -39,7 +40,7 @@ fun AiCommandProvenanceBlock(cmd: VehicleCommandEntity, modifier: Modifier = Mod
     cmd.researchSource?.takeIf { it.isNotBlank() }?.let { source ->
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Source: $source",
+            text = tr("common.source", "source" to source),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(end = 4.dp)

@@ -55,6 +55,8 @@ import com.pishkener.app.core.model.PollingFocus
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.drivetest.DriveTestStatus
 import com.pishkener.app.domain.pid.StandardPids
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.components.ConnectionBanner
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.ObdConnectionHealthDialog
@@ -68,10 +70,10 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
-private enum class DashboardPreset(val label: String, val focus: PollingFocus) {
-    DRIVE("Drive", PollingFocus.DASHBOARD_DRIVE),
-    FUEL_AIR("Fuel & Air", PollingFocus.DASHBOARD_FUEL_AIR),
-    ALL("All PIDs", PollingFocus.DASHBOARD_ALL)
+private enum class DashboardPreset(val labelKey: String, val focus: PollingFocus) {
+    DRIVE("dashboard.preset_drive", PollingFocus.DASHBOARD_DRIVE),
+    FUEL_AIR("dashboard.preset_fuel_air", PollingFocus.DASHBOARD_FUEL_AIR),
+    ALL("dashboard.preset_all", PollingFocus.DASHBOARD_ALL)
 }
 
 private data class TileSpec(
@@ -187,7 +189,7 @@ fun DashboardScreen(
                         )
                         Spacer(modifier = Modifier.width(7.dp))
                         Text(
-                            text = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: "Select Vehicle",
+                            text = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: tr("dashboard.select_vehicle"),
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -196,7 +198,7 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
                             Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Switch vehicle",
+                            contentDescription = tr("dashboard.switch_vehicle"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)
                         )
@@ -207,7 +209,7 @@ fun DashboardScreen(
                     IconButton(onClick = onNavigateToHud) {
                         Icon(
                             Icons.Rounded.Flip,
-                            contentDescription = "Windshield HUD",
+                            contentDescription = tr("dashboard.windshield_hud"),
                             tint = if (isEcuLive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(21.dp)
                         )
@@ -215,7 +217,7 @@ fun DashboardScreen(
                     IconButton(onClick = onNavigateToSettings) {
                         Icon(
                             Icons.Rounded.Settings,
-                            contentDescription = "Settings",
+                            contentDescription = tr("dashboard.settings"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(21.dp)
                         )
@@ -253,10 +255,12 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            StatusPill(label = if (isRunning) "LIVE TEST" else "PAUSED", color = accent, pulsing = isRunning)
+                            StatusPill(label = tr(if (isRunning) "dashboard.live_test" else "dashboard.paused"), color = accent, pulsing = isRunning)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = driveTestState.currentStep?.let { "Step ${it.stepIndex}: ${it.stepTitle}" } ?: "Drive Test",
+                                text = driveTestState.currentStep?.let {
+                                    tr("dashboard.step_label", "index" to it.stepIndex, "title" to tr("drive_test.step_${it.stepIndex}_title"))
+                                } ?: tr("dashboard.drive_test"),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
@@ -276,33 +280,35 @@ fun DashboardScreen(
         // 4. Hero Instrument Cluster: Speed & RPM radial gauges side by side
         item(span = { GridItemSpan(2) }) {
             DiagnosticCard(padding = 12.dp, cornerRadius = 18.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SimpleGauge(
-                        label = "Speed",
-                        value = speed,
-                        unit = "km/h",
-                        min = 0f,
-                        max = 240f,
-                        warningThreshold = 130f,
-                        dangerThreshold = 160f,
-                        isLive = isEcuLive,
-                        size = 148.dp
-                    )
-                    SimpleGauge(
-                        label = "RPM",
-                        value = rpm,
-                        unit = "rpm",
-                        min = 0f,
-                        max = 8000f,
-                        warningThreshold = 5500f,
-                        dangerThreshold = 6500f,
-                        isLive = isEcuLive,
-                        size = 148.dp
-                    )
+                LtrContent {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SimpleGauge(
+                            label = tr("dashboard.speed"),
+                            value = speed,
+                            unit = "km/h",
+                            min = 0f,
+                            max = 240f,
+                            warningThreshold = 130f,
+                            dangerThreshold = 160f,
+                            isLive = isEcuLive,
+                            size = 148.dp
+                        )
+                        SimpleGauge(
+                            label = tr("dashboard.rpm"),
+                            value = rpm,
+                            unit = "rpm",
+                            min = 0f,
+                            max = 8000f,
+                            warningThreshold = 5500f,
+                            dangerThreshold = 6500f,
+                            isLive = isEcuLive,
+                            size = 148.dp
+                        )
+                    }
                 }
                 AnimatedVisibility(visible = isEcuLive) {
                     Row(
@@ -312,7 +318,12 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = "${connHealth.pollModeLabel}  ·  ${connHealth.roundTripTimeMs} ms RTT  ·  ${connHealth.supportedPidCount} PIDs",
+                            text = tr(
+                                "dashboard.telemetry_meta",
+                                "mode" to connHealth.pollModeLabel,
+                                "rtt" to connHealth.roundTripTimeMs,
+                                "pids" to connHealth.supportedPidCount
+                            ),
                             style = TabularNumberStyle.copy(fontSize = 11.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -339,7 +350,7 @@ fun DashboardScreen(
                         ),
                         label = {
                             Text(
-                                text = preset.label,
+                                text = tr(preset.labelKey),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (idx == selectedPresetIdx) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1
@@ -399,13 +410,15 @@ fun DashboardScreen(
                     }
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                SensorWaveformStrip(
-                    samples = if (hasData) series else emptyList(),
-                    min = spec.pid.min,
-                    max = spec.pid.max,
-                    height = 28.dp,
-                    lineColor = accent
-                )
+                LtrContent {
+                    SensorWaveformStrip(
+                        samples = if (hasData) series else emptyList(),
+                        min = spec.pid.min,
+                        max = spec.pid.max,
+                        height = 28.dp,
+                        lineColor = accent
+                    )
+                }
             }
         }
 

@@ -20,8 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pishkener.app.core.model.SessionType
 import com.pishkener.app.data.PishkenerRepository
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.ExportResultHost
 import com.pishkener.app.ui.components.ScreenHeader
@@ -52,10 +53,10 @@ import com.pishkener.app.ui.components.rememberFileExporter
 import com.pishkener.app.ui.theme.LocalPishkenerColors
 import kotlinx.coroutines.launch
 
-private enum class LogFilter(val label: String) {
-    ALL("All"),
-    SCANS("Scans"),
-    DRIVE_TESTS("Drive Tests")
+private enum class LogFilter(val labelKey: String) {
+    ALL("history.filter_all"),
+    SCANS("history.filter_scans"),
+    DRIVE_TESTS("history.filter_drive_tests")
 }
 
 @Composable
@@ -106,12 +107,15 @@ fun HistoryScreen(
                     .padding(top = 8.dp)
             ) {
                 ScreenHeader(
-                    title = "Logs",
-                    subtitle = "${availableLogs.size} saved session${if (availableLogs.size == 1) "" else "s"}",
+                    title = tr("history.title"),
+                    subtitle = tr(
+                        if (availableLogs.size == 1) "history.subtitle_one" else "history.subtitle_other",
+                        "count" to availableLogs.size
+                    ),
                     trailing = {
                         if (availableLogs.isNotEmpty()) {
                             IconButton(onClick = onNavigateToAiReport) {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = "Analyze with AI", tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = tr("history.analyze_with_ai"), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }
@@ -122,17 +126,17 @@ fun HistoryScreen(
                         FilterChip(
                             selected = filter == f,
                             onClick = { filter = f },
-                            label = { Text(f.label, fontSize = 11.5.sp) }
+                            label = { Text(tr(f.labelKey), fontSize = 11.5.sp) }
                         )
                     }
                 }
 
                 if (filtered.isEmpty()) {
                     DiagnosticCard {
-                        Text("No logs yet", style = MaterialTheme.typography.titleSmall)
+                        Text(tr("history.empty_title"), style = MaterialTheme.typography.titleSmall)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "Run a DTC scan, drive test, or live session to save diagnostic logs here.",
+                            tr("history.empty_subtitle"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -156,8 +160,8 @@ fun HistoryScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             StatusPill(
-                                                text = if (log.dtcCodes.isNotEmpty()) "${log.dtcCodes.size} DTC"
-                                                else if (log.driveTestScore != null) "${log.driveTestScore}/100"
+                                                text = if (log.dtcCodes.isNotEmpty()) tr("history.dtc_badge", "count" to log.dtcCodes.size)
+                                                else if (log.driveTestScore != null) tr("history.score_badge", "score" to log.driveTestScore)
                                                 else log.sessionType.name.replace('_', ' '),
                                                 color = badgeColor
                                             )
@@ -168,9 +172,9 @@ fun HistoryScreen(
                                         Text(log.testTypeLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     IconButton(onClick = { scope.launch { repository.deleteCarLog(log.sessionId) } }) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("common.delete"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     }
-                                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }

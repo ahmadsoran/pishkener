@@ -42,6 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.tr
 
 private sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
@@ -99,58 +101,60 @@ fun MarkdownText(
                                 copied = false
                             }
                         }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(codeBgColor)
-                                .border(0.75.dp, sem.hairline, RoundedCornerShape(10.dp))
-                        ) {
-                            Row(
+                        LtrContent {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(codeHeaderBg)
-                                    .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(codeBgColor)
+                                    .border(0.75.dp, sem.hairline, RoundedCornerShape(10.dp))
                             ) {
-                                Text(
-                                    text = block.language.ifBlank { "HEX / CMD" }.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                androidx.compose.material3.IconButton(
-                                    onClick = {
-                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(block.code))
-                                        copied = true
-                                    },
-                                    modifier = Modifier.height(24.dp).width(28.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(codeHeaderBg)
+                                        .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    androidx.compose.material3.Icon(
-                                        imageVector = if (copied) androidx.compose.material.icons.Icons.Rounded.Check
-                                        else androidx.compose.material.icons.Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy code",
-                                        tint = if (copied) sem.live else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.height(14.dp).width(14.dp)
+                                    Text(
+                                        text = block.language.ifBlank { tr("markdown.default_code_lang") }.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    androidx.compose.material3.IconButton(
+                                        onClick = {
+                                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(block.code))
+                                            copied = true
+                                        },
+                                        modifier = Modifier.height(24.dp).width(28.dp)
+                                    ) {
+                                        androidx.compose.material3.Icon(
+                                            imageVector = if (copied) androidx.compose.material.icons.Icons.Rounded.Check
+                                            else androidx.compose.material.icons.Icons.Rounded.ContentCopy,
+                                            contentDescription = tr("markdown.copy_code"),
+                                            tint = if (copied) sem.live else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.height(14.dp).width(14.dp)
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = block.code,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        color = codeTextColor
                                     )
                                 }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(10.dp)
-                            ) {
-                                Text(
-                                    text = block.code,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    color = codeTextColor
-                                )
                             }
                         }
                     }

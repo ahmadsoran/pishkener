@@ -1,5 +1,6 @@
 package com.pishkener.app.domain.ai
 
+import com.pishkener.app.translation.TranslationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -30,7 +31,9 @@ object AiModelCatalog {
     ): Result<List<AiModelOption>> = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         if (key.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("${provider.displayName} API key is required to load models"))
+            return@withContext Result.failure(
+                IllegalArgumentException(TranslationManager.t("model_picker.key_required", "provider" to provider.localizedDisplayName()))
+            )
         }
         runCatching {
             when (provider) {
@@ -57,9 +60,9 @@ object AiModelCatalog {
                 val detail = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull()
                 throw IllegalStateException(
                     when (resp.code) {
-                        400, 401, 403 -> "Invalid API key or access denied (HTTP ${resp.code})"
-                        429 -> "Rate limited while loading models (HTTP 429)"
-                        else -> "Model list request failed (HTTP ${resp.code})"
+                        400, 401, 403 -> TranslationManager.t("model_picker.err_invalid_key", "code" to resp.code)
+                        429 -> TranslationManager.t("model_picker.err_rate_limit")
+                        else -> TranslationManager.t("model_picker.err_request_failed", "code" to resp.code)
                     } + (detail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
                 )
             }
@@ -114,7 +117,7 @@ object AiModelCatalog {
                 provider = AiProvider.ANTHROPIC,
                 modelId = id,
                 displayName = m.optString("display_name").ifBlank { id },
-                description = m.optString("created_at").take(10).let { if (it.isBlank()) "" else "Released $it" }
+                description = m.optString("created_at").take(10).let { if (it.isBlank()) "" else TranslationManager.t("model_picker.released", "date" to it) }
             )
         }.filter { it.modelId.isNotBlank() }
     }
@@ -136,7 +139,7 @@ object AiModelCatalog {
                 provider = provider,
                 modelId = id,
                 displayName = id,
-                description = if (owner.isBlank()) "" else "Provided by $owner"
+                description = if (owner.isBlank()) "" else TranslationManager.t("model_picker.provided_by", "owner" to owner)
             )
         }.sortedBy { it.modelId }
     }

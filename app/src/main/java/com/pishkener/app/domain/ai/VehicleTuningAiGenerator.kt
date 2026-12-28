@@ -6,6 +6,8 @@ import com.pishkener.app.core.database.entity.VehicleEntity
 import com.pishkener.app.core.model.TuningCommandStep
 import com.pishkener.app.core.model.TuningSuitability
 import com.pishkener.app.core.model.VehicleTuningSearchResult
+import com.pishkener.app.translation.AppLanguage
+import com.pishkener.app.translation.TranslationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -16,7 +18,8 @@ import java.util.Locale
 
 class VehicleTuningAiGenerator(
     private val geminiService: GeminiAiService,
-    private val database: PishkenerDatabase
+    private val database: PishkenerDatabase,
+    private val languageProvider: () -> AppLanguage = { TranslationManager.currentLanguage }
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -24,6 +27,10 @@ class VehicleTuningAiGenerator(
         const val TUNING_SAFETY_PREFIX =
             "DANGER — Unverified AI tuning: wrong maps or writes can brick the ECU, void warranty, fail emissions, or damage the engine. " +
                 "Use only after backup and professional validation."
+
+        fun tuningSafetyPrefix(): String =
+            TranslationManager.t("ai.safety.tuning_unverified_prefix")
+                .let { if (it.startsWith("ai.safety.")) TUNING_SAFETY_PREFIX else it }
     }
 
     suspend fun searchTuningProfiles(
@@ -74,7 +81,13 @@ class VehicleTuningAiGenerator(
     }
 
     private fun buildPrompt(vehicle: VehicleEntity, userGoals: String): String {
+        val lang = languageProvider()
+        val langRule = TranslationManager.buildAiLanguageRule(lang)
         return """
+            $langRule
+
+            Write human-readable JSON fields ("summary", "reasons", "name", "description", "expectedEffect", "safetyWarning", step "label") strictly in ${lang.title}. Keep JSON keys, "profileType", and "commandHex" untouched.
+
             You are an automotive ECU calibration researcher. Use Google Search for real-world tuning practices for THIS vehicle.
             Return STRICT JSON only (no markdown).
 
@@ -149,7 +162,7 @@ class VehicleTuningAiGenerator(
         }
         val moduleSafety = obj.optString("safetyWarning").trim().ifBlank { null }
         val mergedSafety = buildString {
-            append(TUNING_SAFETY_PREFIX)
+            append(tuningSafetyPrefix())
             moduleSafety?.let { append(' '); append(it) }
         }
 

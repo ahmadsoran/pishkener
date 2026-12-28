@@ -3,6 +3,8 @@ package com.pishkener.app.domain.ai
 import com.pishkener.app.core.model.CarLogSummary
 import com.pishkener.app.core.model.LiveSensorValue
 import com.pishkener.app.core.model.MessageRole
+import com.pishkener.app.translation.AppLanguage
+import com.pishkener.app.translation.TranslationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,8 +48,9 @@ class MechanicChatAssistant(
     private val liveSensorProvider: (String) -> LiveSensorValue? = { null },
     private val allSensorsProvider: () -> Map<String, LiveSensorValue> = { emptyMap() },
     private val activeDtcProvider: suspend () -> List<String> = { emptyList() },
-    private val vehicleInfoProvider: () -> String = { "No Vehicle Selected" },
-    private val obdLinkProvider: () -> String = { "Unknown" }
+    private val vehicleInfoProvider: () -> String = { TranslationManager.t("repository.no_vehicle_selected") },
+    private val obdLinkProvider: () -> String = { TranslationManager.t("repository.link_offline") },
+    private val languageProvider: () -> AppLanguage = { TranslationManager.currentLanguage }
 ) {
     private val standardClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -224,7 +227,7 @@ class MechanicChatAssistant(
 
     suspend fun sendMessage(userText: String): Result<String> = withContext(Dispatchers.IO) {
         val trimmed = userText.trim()
-        if (trimmed.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty message"))
+        if (trimmed.isBlank()) return@withContext Result.failure(IllegalArgumentException(TranslationManager.t("ai.errors.empty_message")))
 
         val userMsg = ChatMessage(MessageRole.USER, trimmed)
         conversationHistory.add(userMsg)
@@ -232,13 +235,13 @@ class MechanicChatAssistant(
         onMessagePersist?.invoke(MessageRole.USER, trimmed)
 
         _activeToolTrace.value = emptyList()
-        _statusHint.value = "Thinking..."
+        _statusHint.value = TranslationManager.t("ai.status.thinking")
 
         val activeKey = getProviderApiKey(currentProvider)
         if (activeKey.isBlank()) {
             _statusHint.value = null
             return@withContext appendErrorAndFail(
-                "${currentProvider.displayName} API key is missing. Open the context button at the top right (or Settings) to add it."
+                TranslationManager.t("ai.errors.missing_key", "provider" to currentProvider.localizedDisplayName())
             )
         }
 
@@ -272,12 +275,14 @@ class MechanicChatAssistant(
         }
     }
 
-    private fun buildSystemInstruction(
+    /** Exposed as internal for unit tests verifying language-rule enforcement. */
+    internal fun buildSystemInstruction(
         linkState: String,
         liveSensors: Map<String, LiveSensorValue>,
         dtcs: List<String>,
         selectedLogs: List<CarLogSummary>
     ): String {
+        val langRule = TranslationManager.buildAiLanguageRule(languageProvider())
         val telemetryBlock = if (liveSensors.isNotEmpty()) {
             liveSensors.values.joinToString("\n") { "- ${it.label} (${it.pid}): ${it.value} ${it.unit}" }
         } else {
@@ -298,6 +303,8 @@ class MechanicChatAssistant(
         }
 
         return """
+            $langRule
+
             You are Pishkener's concise, accurate Master Automotive Mechanic embedded in an Android OBD-II app.
             Vehicle: ${vehicleInfoProvider()}
             OBD Link: $linkState
@@ -321,7 +328,7 @@ class MechanicChatAssistant(
         args: JSONObject,
         trace: MutableList<ToolTraceStep>
     ): String {
-        val executor = toolExecutor ?: return JSONObject().put("error", "Live tools disabled").toString()
+        val executor = toolExecutor ?: return JSONObject().put("error", TranslationManager.t("ai.errors.tools_disabled")).toString()
         val cmd = if (name == AgenticTools.TOOL_RUN_OBD) AgenticTools.normalizeCommand(args.optString("command")) else null
         val stepId = UUID.randomUUID().toString()
         val label = AgenticTools.displayLabel(name, args)
@@ -436,7 +443,7 @@ class MechanicChatAssistant(
 
             while (iteration < maxIterations) {
                 iteration++
-                _statusHint.value = if (iteration == 1) "Thinking..." else "Analyzing tool output..."
+                _statusHint.value = if (iteration == 1) TranslationManager.t("ai.status.thinking") else TranslationManager.t("ai.status.analyzing_tool")
                 val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$key"
 
                 val root = JSONObject().apply {
@@ -535,7 +542,7 @@ class MechanicChatAssistant(
             if (succeeded) break
         }
 
-        return appendErrorAndFail("Gemini error: $lastError")
+        return appendErrorAndFail(TranslationManager.t("ai.errors.provider_error", "provider" to AiProvider.GEMINI.localizedShortName(), "error" to lastError))
     }
 
     private fun extractGeminiGrounding(candidate: JSONObject): Pair<List<ChatCitation>, List<String>> {
@@ -576,7 +583,7 @@ class MechanicChatAssistant(
         var lastError = "Unable to reach OpenAI API"
 
         for (iteration in 1..maxIterations) {
-            _statusHint.value = if (iteration == 1) "Thinking..." else "Analyzing tool output..."
+            _statusHint.value = if (iteration == 1) TranslationManager.t("ai.status.thinking") else TranslationManager.t("ai.status.analyzing_tool")
             val root = JSONObject().apply {
                 put("model", modelId)
                 put("messages", messagesArr)
@@ -645,7 +652,7 @@ class MechanicChatAssistant(
                 break
             }
         }
-        return appendErrorAndFail("OpenAI error: $lastError")
+        return appendErrorAndFail(TranslationManager.t("ai.errors.provider_error", "provider" to AiProvider.OPENAI.localizedShortName(), "error" to lastError))
     }
 
     private suspend fun runAnthropicAgentLoop(
@@ -668,7 +675,7 @@ class MechanicChatAssistant(
         var lastError = "Unable to reach Anthropic API"
 
         for (iteration in 1..maxIterations) {
-            _statusHint.value = if (iteration == 1) "Thinking..." else "Analyzing tool output..."
+            _statusHint.value = if (iteration == 1) TranslationManager.t("ai.status.thinking") else TranslationManager.t("ai.status.analyzing_tool")
             val root = JSONObject().apply {
                 put("model", modelId)
                 put("max_tokens", 4096)
@@ -752,7 +759,7 @@ class MechanicChatAssistant(
                 break
             }
         }
-        return appendErrorAndFail("Anthropic error: $lastError")
+        return appendErrorAndFail(TranslationManager.t("ai.errors.provider_error", "provider" to AiProvider.ANTHROPIC.localizedShortName(), "error" to lastError))
     }
 
     private fun buildToolsSummary(
@@ -762,9 +769,23 @@ class MechanicChatAssistant(
         attachedLogsCount: Int
     ): List<String> = buildList {
         add(engineLabel)
-        if (trace.isNotEmpty()) add("${trace.size} tool step${if (trace.size == 1) "" else "s"}")
-        if (liveSensorCount > 0) add("$liveSensorCount live PIDs")
-        if (attachedLogsCount > 0) add("$attachedLogsCount log${if (attachedLogsCount == 1) "" else "s"}")
+        if (trace.isNotEmpty()) {
+            add(
+                TranslationManager.t(
+                    if (trace.size == 1) "ai.summary.tool_steps_one" else "ai.summary.tool_steps_other",
+                    "count" to trace.size
+                )
+            )
+        }
+        if (liveSensorCount > 0) add(TranslationManager.t("ai.summary.live_pids", "count" to liveSensorCount))
+        if (attachedLogsCount > 0) {
+            add(
+                TranslationManager.t(
+                    if (attachedLogsCount == 1) "ai.summary.logs_one" else "ai.summary.logs_other",
+                    "count" to attachedLogsCount
+                )
+            )
+        }
     }
 
     private suspend fun finalizeAssistantMessage(

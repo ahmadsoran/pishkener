@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pishkener.app.core.model.ObdConnectionHealth
 import com.pishkener.app.core.model.ObdConnectionState
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.LocalPishkenerColors
 import com.pishkener.app.ui.theme.TabularNumberStyle
 import java.util.Locale
@@ -59,12 +60,12 @@ fun ConnectionBanner(
                 }
                 parts.joinToString(" · ") to sem.live
             } else {
-                "${connectionState.adapterName} · Ignition ON required" to sem.caution
+                tr("connection_banner.ignition_required", "adapter" to connectionState.adapterName) to sem.caution
             }
         }
         is ObdConnectionState.Connecting -> connectionState.step to sem.caution
         is ObdConnectionState.Error -> connectionState.message to sem.fault
-        ObdConnectionState.Disconnected -> "OBD offline · Tap Connect" to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        ObdConnectionState.Disconnected -> tr("connection_banner.offline_tap_connect") to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
     }
 
     val animatedDot by animateColorAsState(dotColor, tween(200), label = "connDot")
@@ -120,16 +121,16 @@ fun ConnectionBanner(
 
             when (connectionState) {
                 is ObdConnectionState.Connected -> TextButton(onClick = onDisconnectClick) {
-                    Text("Disconnect", style = MaterialTheme.typography.labelMedium, color = sem.fault)
+                    Text(tr("common.disconnect"), style = MaterialTheme.typography.labelMedium, color = sem.fault)
                 }
                 is ObdConnectionState.Connecting -> TextButton(onClick = onCancelClick) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Rounded.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.width(2.dp))
-                    Text("Cancel", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("common.cancel"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else -> TextButton(onClick = onConnectClick) {
                     Text(
-                        if (connectionState is ObdConnectionState.Error) "Retry" else "Connect",
+                        tr(if (connectionState is ObdConnectionState.Error) "common.retry" else "common.connect"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary

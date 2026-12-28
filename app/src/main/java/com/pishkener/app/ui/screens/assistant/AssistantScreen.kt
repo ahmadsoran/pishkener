@@ -96,6 +96,9 @@ import com.pishkener.app.domain.ai.ChatCitation
 import com.pishkener.app.domain.ai.ChatMessage
 import com.pishkener.app.domain.ai.ToolStepStatus
 import com.pishkener.app.domain.ai.ToolTraceStep
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.TranslationManager
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.components.AiModelPickerDialog
 import com.pishkener.app.ui.components.CarLogsModalDialog
 import com.pishkener.app.ui.components.DiagnosticCard
@@ -195,9 +198,9 @@ fun AssistantScreen(
         ObdCommandConfirmDialog(
             commandName = pending.purpose,
             commandHex = pending.command,
-            description = "Requested by AI Mechanic",
+            description = tr("assistant.requested_by_ai"),
             safetyWarning = if (AgenticTools.isReadOnlyObdCommand(pending.command)) null
-            else "This command can alter ECU state or clear trouble codes. Verify ignition ON, engine OFF.",
+            else tr("assistant.write_warning"),
             onConfirm = { repository.approvePendingAiObdCommand() },
             onDismiss = { repository.rejectPendingAiObdCommand() }
         )
@@ -214,7 +217,7 @@ fun AssistantScreen(
             availableLogs = availableLogs,
             attachedLogs = attachedLogs,
             activeVehicleId = activeVehicle?.id,
-            activeVehicleName = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: "Active Car",
+            activeVehicleName = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: tr("assistant.active_car_fallback"),
             canSnapshotCurrentState = isEcuLive,
             onSnapshotCurrentState = { repository.saveCurrentDiagnosticSnapshotLog() },
             onDeleteLog = { id -> scope.launch { repository.deleteCarLog(id) } },
@@ -222,7 +225,7 @@ fun AssistantScreen(
             onApplyAndAnalyzeNow = { selected ->
                 repository.chatAssistant.setAttachedLogs(selected)
                 showCarLogsModal = false
-                sendQuery("Analyze the ${selected.size} attached diagnostic log(s). Identify root causes, trends, and recommended checks.")
+                sendQuery(TranslationManager.t("assistant.analyze_logs_prompt", "count" to selected.size))
             },
             onDismiss = { showCarLogsModal = false }
         )
@@ -251,7 +254,7 @@ fun AssistantScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Mechanic Context", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(tr("assistant.context_sheet_title"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
                 // Vehicle & Logs quick rows
                 DiagnosticCard(padding = 12.dp) {
@@ -265,14 +268,14 @@ fun AssistantScreen(
                         Icon(Icons.Rounded.DirectionsCar, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Vehicle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tr("assistant.vehicle_label"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                activeVehicle?.let { "${it.year} ${it.make} ${it.model} · ${it.engineCode}" } ?: "Select vehicle",
+                                activeVehicle?.let { "${it.year} ${it.make} ${it.model} · ${it.engineCode}" } ?: tr("dashboard.select_vehicle"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium
                             )
                         }
-                        Text("Switch", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(tr("common.switch"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     Row(
@@ -289,14 +292,14 @@ fun AssistantScreen(
                         Icon(Icons.Rounded.History, contentDescription = null, tint = if (attachedLogs.isNotEmpty()) sem.live else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Attached Logs", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tr("assistant.attached_logs_label"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                if (attachedLogs.isNotEmpty()) "${attachedLogs.size} attached (${availableLogs.size} saved)"
-                                else "${availableLogs.size} saved log(s) available",
+                                if (attachedLogs.isNotEmpty()) tr("assistant.attached_logs_summary", "attached" to attachedLogs.size, "total" to availableLogs.size)
+                                else tr("assistant.available_logs_summary", "total" to availableLogs.size),
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
-                        Text("Manage", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(tr("common.manage"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                 }
 
@@ -312,10 +315,10 @@ fun AssistantScreen(
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Provider & Model", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("${activeProvider.displayName} · $activeModelId", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(tr("assistant.provider_model_label"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${activeProvider.localizedDisplayName()} · $activeModelId", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Text("Change", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(tr("common.change"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     Row(
@@ -328,10 +331,10 @@ fun AssistantScreen(
                         Icon(Icons.Rounded.Key, contentDescription = null, tint = if (savedApiKey.isNotBlank()) sem.live else sem.fault, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("API Key", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(if (savedApiKey.isNotBlank()) "Configured" else "Not configured", style = MaterialTheme.typography.bodyMedium)
+                            Text(tr("assistant.api_key_label"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tr(if (savedApiKey.isNotBlank()) "assistant.configured" else "assistant.not_configured"), style = MaterialTheme.typography.bodyMedium)
                         }
-                        Text(if (savedApiKey.isNotBlank()) "Update" else "Add Key", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(tr(if (savedApiKey.isNotBlank()) "assistant.update" else "assistant.add_key"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                 }
 
@@ -339,8 +342,8 @@ fun AssistantScreen(
                 DiagnosticCard(padding = 12.dp) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Live OBD & Log Tools", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("Allow AI to query live sensors, DTCs, and logs", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tr("assistant.live_tools_title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(tr("assistant.live_tools_subtitle"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = liveToolsEnabled,
@@ -353,8 +356,8 @@ fun AssistantScreen(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-run Read-Only OBD", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("Writes, clears & resets always ask confirmation", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tr("assistant.auto_run_title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(tr("assistant.auto_run_subtitle"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = autoRunReadOnly,
@@ -365,8 +368,8 @@ fun AssistantScreen(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Web Search Grounding", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("Gemini lookup when tools are disabled", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tr("assistant.web_search_title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(tr("assistant.web_search_subtitle"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = googleSearchEnabled,
@@ -403,11 +406,11 @@ fun AssistantScreen(
                     if (isAnalyzingHealth) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Generating Report...")
+                        Text(tr("assistant.generating_report"))
                     } else {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Run Structured Health Report")
+                        Text(tr("assistant.run_health_report"))
                     }
                 }
             }
@@ -417,7 +420,7 @@ fun AssistantScreen(
     showSourcesFor?.let { sources ->
         ModalBottomSheet(onDismissRequest = { showSourcesFor = null }, containerColor = MaterialTheme.colorScheme.surface) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
-                Text("Sources", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(tr("assistant.sources_title"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(10.dp))
                 sources.forEach { cite ->
                     Row(
@@ -461,7 +464,7 @@ fun AssistantScreen(
                     .clickable { showContextSheet = true }
             ) {
                 Text(
-                    text = "Mechanic",
+                    text = tr("assistant.title"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -483,7 +486,7 @@ fun AssistantScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (savedApiKey.isBlank()) "Set API Key" else activeModelId.removePrefix("models/").take(18),
+                        text = if (savedApiKey.isBlank()) tr("assistant.set_api_key") else activeModelId.removePrefix("models/").take(18),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (savedApiKey.isBlank()) sem.caution else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -494,11 +497,11 @@ fun AssistantScreen(
 
             if (chatMessages.isNotEmpty()) {
                 IconButton(onClick = { scope.launch { repository.clearAiChatHistory() } }) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear chat", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("assistant.clear_chat"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 }
             }
             IconButton(onClick = { showContextSheet = true }) {
-                Icon(Icons.Rounded.Tune, contentDescription = "Context & Tools", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.Tune, contentDescription = tr("assistant.context_tools"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
             }
         }
         HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
@@ -512,14 +515,14 @@ fun AssistantScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(err, style = MaterialTheme.typography.labelSmall, color = sem.fault, modifier = Modifier.weight(1f))
-                TextButton(onClick = { reportError = null }) { Text("OK", fontSize = 11.sp) }
+                TextButton(onClick = { reportError = null }) { Text(tr("common.ok"), fontSize = 11.sp) }
             }
         }
 
         // Chat Body
         if (chatMessages.isEmpty() && !isSending) {
             EmptyMechanicState(
-                vehicleLabel = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: "No vehicle selected",
+                vehicleLabel = activeVehicle?.let { "${it.year} ${it.make} ${it.model}" } ?: tr("assistant.no_vehicle_selected"),
                 isEcuLive = isEcuLive,
                 attachedLogCount = attachedLogs.size,
                 onPromptTap = { sendQuery(it) },
@@ -548,7 +551,7 @@ fun AssistantScreen(
                 if (isSending) {
                     item {
                         ThinkingAndToolsCard(
-                            statusText = statusHint ?: "Thinking...",
+                            statusText = statusHint ?: tr("ai.status.thinking"),
                             steps = activeTrace
                         )
                     }
@@ -567,13 +570,13 @@ fun AssistantScreen(
                 Icon(Icons.Rounded.History, contentDescription = null, tint = sem.live, modifier = Modifier.size(13.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "${attachedLogs.size} log(s) attached",
+                    text = tr("assistant.logs_attached_indicator", "count" to attachedLogs.size),
                     style = MaterialTheme.typography.labelSmall,
                     color = sem.live,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "Clear",
+                    text = tr("common.clear"),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.clickable { repository.chatAssistant.clearAttachedLogs() }
@@ -605,7 +608,7 @@ fun AssistantScreen(
                 ) {
                     Icon(
                         Icons.Rounded.Add,
-                        contentDescription = "Attach logs",
+                        contentDescription = tr("assistant.attach_logs"),
                         tint = if (attachedLogs.isNotEmpty()) sem.live else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
@@ -618,7 +621,7 @@ fun AssistantScreen(
                 ) {
                     if (inputText.isEmpty()) {
                         Text(
-                            text = "Ask about codes, live data, repairs...",
+                            text = tr("assistant.composer_placeholder"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                         )
@@ -649,7 +652,7 @@ fun AssistantScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = sem.fault, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Stop, contentDescription = tr("common.stop"), tint = sem.fault, modifier = Modifier.size(18.dp))
                     }
                 } else {
                     val canSend = inputText.isNotBlank()
@@ -663,7 +666,7 @@ fun AssistantScreen(
                     ) {
                         Icon(
                             Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = "Send",
+                            contentDescription = tr("common.send"),
                             tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.size(17.dp)
                         )
@@ -683,14 +686,12 @@ private fun EmptyMechanicState(
     modifier: Modifier = Modifier
 ) {
     val sem = LocalPishkenerColors.current
-    val starters = remember(vehicleLabel) {
-        listOf(
-            "Scan DTCs" to "Scan my trouble codes and explain what to check first.",
-            "Live health" to "Read my current live telemetry and flag anything abnormal.",
-            "Rough idle" to "What typically causes rough idle or fuel trim drift on $vehicleLabel?",
-            "Service specs" to "Give oil capacity, spark plug gap, and key maintenance specs for $vehicleLabel."
-        )
-    }
+    val starters = listOf(
+        tr("assistant.starter_dtc_title") to tr("assistant.starter_dtc_prompt"),
+        tr("assistant.starter_health_title") to tr("assistant.starter_health_prompt"),
+        tr("assistant.starter_idle_title") to tr("assistant.starter_idle_prompt", "vehicle" to vehicleLabel),
+        tr("assistant.starter_specs_title") to tr("assistant.starter_specs_prompt", "vehicle" to vehicleLabel)
+    )
 
     Column(
         modifier = modifier
@@ -708,11 +709,9 @@ private fun EmptyMechanicState(
         Row(verticalAlignment = Alignment.CenterVertically) {
             StatusDot(color = if (isEcuLive) sem.live else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f), sizeDp = 7)
             Spacer(modifier = Modifier.width(6.dp))
+            val baseStatus = tr(if (isEcuLive) "assistant.status_live" else "assistant.status_offline")
             Text(
-                text = buildString {
-                    append(if (isEcuLive) "ECU live · tools ready" else "Offline · history & specs ready")
-                    if (attachedLogCount > 0) append(" · $attachedLogCount log(s)")
-                },
+                text = if (attachedLogCount > 0) tr("assistant.status_with_logs", "base" to baseStatus, "count" to attachedLogCount) else baseStatus,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -830,13 +829,13 @@ private fun ChatTurnItem(
                 ) {
                     Icon(
                         imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy response",
+                        contentDescription = tr("assistant.copy_response"),
                         tint = if (copied) sem.live else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(15.dp)
                     )
                     if (copied) {
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Copied", style = MaterialTheme.typography.labelSmall, color = sem.live)
+                        Text(tr("common.copied"), style = MaterialTheme.typography.labelSmall, color = sem.live)
                     }
                 }
 
@@ -847,7 +846,7 @@ private fun ChatTurnItem(
                             .clickable(onClick = onRetry)
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Retry", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Refresh, contentDescription = tr("common.retry"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
                     }
                 }
 
@@ -862,7 +861,7 @@ private fun ChatTurnItem(
                         Icon(Icons.Rounded.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            "${message.citations.size} source${if (message.citations.size == 1) "" else "s"}",
+                            tr(if (message.citations.size == 1) "assistant.sources_count_one" else "assistant.sources_count_other", "count" to message.citations.size),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -915,7 +914,11 @@ private fun CollapsibleToolTraceCard(steps: List<ToolTraceStep>) {
                 Icon(Icons.Rounded.Build, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Used ${steps.size} tool${if (steps.size == 1) "" else "s"} ($okCount ok)",
+                    text = tr(
+                        if (steps.size == 1) "assistant.used_tools_one" else "assistant.used_tools_other",
+                        "count" to steps.size,
+                        "ok" to okCount
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -984,14 +987,16 @@ private fun ApiKeyQuickDialog(
     var testing by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
+    val verifiedLabel = tr("assistant.verified")
+    val invalidKeyLabel = tr("assistant.invalid_key")
     PishkenerDialog(
-        title = "AI Provider & Key",
+        title = tr("assistant.key_dialog_title"),
         subtitle = provider.docsHint,
         icon = Icons.Rounded.Key,
         onDismissRequest = onDismiss,
         footer = {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDismiss) { Text(tr("common.cancel")) }
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = {
@@ -1002,18 +1007,18 @@ private fun ApiKeyQuickDialog(
                             val res = repository.validateAiProviderKey(provider, keyDraft)
                             testing = false
                             if (res.isSuccess) {
-                                feedback = "Verified"
+                                feedback = verifiedLabel
                                 delay(400)
                                 onDismiss()
                             } else {
-                                feedback = res.exceptionOrNull()?.message ?: "Invalid key"
+                                feedback = res.exceptionOrNull()?.message ?: invalidKeyLabel
                             }
                         }
                     },
                     enabled = !testing && keyDraft.isNotBlank()
                 ) {
                     if (testing) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                    else Text("Save & Verify")
+                    else Text(tr("assistant.save_verify"))
                 }
             }
         }
@@ -1026,24 +1031,26 @@ private fun ApiKeyQuickDialog(
                         provider = p
                         feedback = null
                     },
-                    label = { Text(p.shortName, maxLines = 1, fontSize = 11.sp) },
+                    label = { Text(p.localizedShortName(), maxLines = 1, fontSize = 11.sp) },
                     modifier = Modifier.weight(1f)
                 )
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        OutlinedTextField(
-            value = keyDraft,
-            onValueChange = { keyDraft = it; feedback = null },
-            label = { Text("${provider.shortName} API Key") },
-            placeholder = { Text(provider.keyPlaceholder) },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
+        LtrContent {
+            OutlinedTextField(
+                value = keyDraft,
+                onValueChange = { keyDraft = it; feedback = null },
+                label = { Text(tr("assistant.key_label", "provider" to provider.localizedShortName())) },
+                placeholder = { Text(provider.keyPlaceholder) },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         feedback?.let {
             Spacer(modifier = Modifier.height(6.dp))
-            Text(it, style = MaterialTheme.typography.labelSmall, color = if (it == "Verified") sem.live else sem.fault)
+            Text(it, style = MaterialTheme.typography.labelSmall, color = if (it == verifiedLabel) sem.live else sem.fault)
         }
     }
 }
@@ -1066,8 +1073,8 @@ private fun HealthReportSheet(report: AIDiagnosisResponse, onDismiss: () -> Unit
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
-                    Text("Health Report", style = MaterialTheme.typography.headlineSmall)
-                    Text("Score ${report.overallHealthScore}/100", style = TabularNumberStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = if (report.overallHealthScore >= 80) sem.live else sem.caution)
+                    Text(tr("assistant.health_report_title"), style = MaterialTheme.typography.headlineSmall)
+                    Text(tr("assistant.score_label", "score" to report.overallHealthScore), style = TabularNumberStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = if (report.overallHealthScore >= 80) sem.live else sem.caution)
                 }
                 OutlinedButton(onClick = {
                     clipboard.setText(AnnotatedString("${report.executiveSummary}\n\n${report.rootCauseAnalysis}"))
@@ -1075,7 +1082,7 @@ private fun HealthReportSheet(report: AIDiagnosisResponse, onDismiss: () -> Unit
                 }) {
                     Icon(if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (copied) "Copied" else "Copy")
+                    Text(tr(if (copied) "common.copied" else "common.copy"))
                 }
             }
             MarkdownText(markdown = report.executiveSummary, color = MaterialTheme.colorScheme.onSurface)

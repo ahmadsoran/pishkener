@@ -71,6 +71,7 @@ import com.pishkener.app.domain.pid.ExpressionNode
 import com.pishkener.app.domain.pid.PidEquationParser
 import com.pishkener.app.domain.pid.StandardPids
 import com.pishkener.app.service.PishkenerObdService
+import com.pishkener.app.translation.TranslationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -163,8 +164,10 @@ class PishkenerRepository(private val context: Context) {
     private var obdApprovalDeferred: CompletableDeferred<Boolean>? = null
 
     // AI & Chat services
-    val geminiService = GeminiAiService()
-    private val aiObdCommandAgent by lazy { AiObdCommandAgent(geminiService) }
+    val geminiService = GeminiAiService(languageProvider = { TranslationManager.currentLanguage })
+    private val aiObdCommandAgent by lazy {
+        AiObdCommandAgent(geminiService, languageProvider = { TranslationManager.currentLanguage })
+    }
     val chatAssistant = MechanicChatAssistant(
         liveSensorProvider = { pid -> _liveSensors.value[pid] },
         allSensorsProvider = { _liveSensors.value },
@@ -180,22 +183,31 @@ class PishkenerRepository(private val context: Context) {
         },
         vehicleInfoProvider = {
             val v = _activeVehicle.value
-            if (v != null) "${v.year} ${v.make} ${v.model} ${v.trim} (${v.engineCode})" else "No Vehicle Profile Selected"
+            if (v != null) "${v.year} ${v.make} ${v.model} ${v.trim} (${v.engineCode})"
+            else TranslationManager.t("repository.no_vehicle_selected")
         },
         obdLinkProvider = {
             val health = _connectionHealth.value
             when {
-                !currentTransport.isConnected -> "Offline (adapter not connected)"
-                health.isEcuResponding -> "ECU live · ${health.protocolName} · ${health.batteryVoltage} · ${"%.1f".format(health.queriesPerSecond)} q/s"
-                health.isSocketConnected -> "Adapter linked, ECU silent (ignition ON required)"
-                else -> "Offline"
+                !currentTransport.isConnected -> TranslationManager.t("repository.link_offline_adapter")
+                health.isEcuResponding -> TranslationManager.t(
+                    "repository.link_ecu_live",
+                    "protocol" to health.protocolName,
+                    "voltage" to health.batteryVoltage,
+                    "qps" to "%.1f".format(health.queriesPerSecond)
+                )
+                health.isSocketConnected -> TranslationManager.t("repository.link_ecu_silent")
+                else -> TranslationManager.t("repository.link_offline")
             }
-        }
+        },
+        languageProvider = { TranslationManager.currentLanguage }
     )
 
     // Vehicle Profile AI Generator & Database Access
-    val vehicleProfileGenerator: VehicleProfileAiGenerator = VehicleProfileAiGenerator(geminiService, db)
-    private val tuningAiGenerator = VehicleTuningAiGenerator(geminiService, db)
+    val vehicleProfileGenerator: VehicleProfileAiGenerator =
+        VehicleProfileAiGenerator(geminiService, db, languageProvider = { TranslationManager.currentLanguage })
+    private val tuningAiGenerator =
+        VehicleTuningAiGenerator(geminiService, db, languageProvider = { TranslationManager.currentLanguage })
     val allVehicles: Flow<List<VehicleEntity>> = db.vehicleDao().getAllVehicles()
 
     private val _tuningSuitability = MutableStateFlow<TuningSuitability?>(null)
@@ -392,10 +404,10 @@ class PishkenerRepository(private val context: Context) {
         },
         executeObdCommand = { cmd, purpose, isReadOnly ->
             if (!currentTransport.isConnected) {
-                return@AgentToolExecutor Result.failure(IllegalStateException("OBD adapter not connected"))
+                return@AgentToolExecutor Result.failure(IllegalStateException(TranslationManager.t("repository.obd_not_connected")))
             }
             if (driveTestMachine.state.value.isInProgress) {
-                return@AgentToolExecutor Result.failure(IllegalStateException("Drive test is in progress"))
+                return@AgentToolExecutor Result.failure(IllegalStateException(TranslationManager.t("repository.drive_test_busy")))
             }
             val needsApproval = !isReadOnly || !preferences.autoRunReadOnlyAiTools.value
             if (needsApproval) {
@@ -411,7 +423,9 @@ class PishkenerRepository(private val context: Context) {
                 _pendingAiObdCommand.value = null
                 obdApprovalDeferred = null
                 if (!approved) {
-                    return@AgentToolExecutor Result.failure(IllegalStateException("Command $cmd declined by user"))
+                    return@AgentToolExecutor Result.failure(
+                        IllegalStateException(TranslationManager.t("repository.command_declined", "command" to cmd))
+                    )
                 }
             }
             sendRawObdCommand(cmd)

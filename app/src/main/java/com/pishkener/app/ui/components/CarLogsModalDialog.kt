@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pishkener.app.core.model.CarLogSummary
 import com.pishkener.app.core.model.SessionType
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.CleanGreenDark
 import com.pishkener.app.ui.theme.ErrorRedDark
 import com.pishkener.app.ui.theme.WarningAmberDark
@@ -103,8 +104,8 @@ fun CarLogsModalDialog(
     }
 
     PishkenerDialog(
-        title = "Select Car Test Logs for AI Knowledge",
-        subtitle = "Insert recent test & scan logs with car details into the AI system prompt",
+        title = tr("car_logs_dialog.title"),
+        subtitle = tr("car_logs_dialog.subtitle"),
         icon = Icons.Default.History,
         maxHeightFraction = 0.88f,
         onDismissRequest = onDismiss,
@@ -116,7 +117,7 @@ fun CarLogsModalDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = onDismiss) {
-                    Text("Cancel", maxLines = 1)
+                    Text(tr("common.cancel"), maxLines = 1)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -127,7 +128,8 @@ fun CarLogsModalDialog(
                         }
                     ) {
                         Text(
-                            text = if (chosenLogs.isEmpty()) "Detach Logs" else "Insert (${chosenLogs.size})",
+                            text = if (chosenLogs.isEmpty()) tr("car_logs_dialog.detach")
+                            else tr("car_logs_dialog.insert_count", "count" to chosenLogs.size),
                             fontSize = 12.sp,
                             maxLines = 1
                         )
@@ -144,7 +146,7 @@ fun CarLogsModalDialog(
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("Insert & Ask AI", fontSize = 12.sp, maxLines = 1)
+                        Text(tr("car_logs_dialog.insert_ask_ai"), fontSize = 12.sp, maxLines = 1)
                     }
                 }
             }
@@ -169,7 +171,7 @@ fun CarLogsModalDialog(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "ACTIVE CAR PROFILE IN DB",
+                        text = tr("car_logs_dialog.active_car_banner"),
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -197,7 +199,7 @@ fun CarLogsModalDialog(
                 FilterChip(
                     selected = !filterActiveCarOnly,
                     onClick = { filterActiveCarOnly = false },
-                    label = { Text("All Cars (${availableLogs.size})", fontSize = 11.sp, maxLines = 1) }
+                    label = { Text(tr("car_logs_dialog.all_cars", "count" to availableLogs.size), fontSize = 11.sp, maxLines = 1) }
                 )
             }
             if (activeVehicleId != null) {
@@ -205,7 +207,7 @@ fun CarLogsModalDialog(
                     FilterChip(
                         selected = filterActiveCarOnly,
                         onClick = { filterActiveCarOnly = true },
-                        label = { Text("Active: $activeVehicleName", fontSize = 11.sp, maxLines = 1) }
+                        label = { Text(tr("car_logs_dialog.active_car", "name" to activeVehicleName), fontSize = 11.sp, maxLines = 1) }
                     )
                 }
             }
@@ -232,7 +234,7 @@ fun CarLogsModalDialog(
                     },
                     label = {
                         Text(
-                            text = if (canSnapshotCurrentState) "Log Current State" else "Log State (Connect OBD)",
+                            text = tr(if (canSnapshotCurrentState) "car_logs_dialog.log_current_state" else "car_logs_dialog.log_state_offline"),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
@@ -255,7 +257,7 @@ fun CarLogsModalDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${selectedIds.size} of ${filteredLogs.size} log(s) selected for AI system prompt",
+                    text = tr("car_logs_dialog.selected_count", "selected" to selectedIds.size, "total" to filteredLogs.size),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
@@ -264,12 +266,12 @@ fun CarLogsModalDialog(
                     TextButton(
                         onClick = { selectedIds = filteredLogs.map { it.sessionId }.toSet() }
                     ) {
-                        Text("Select All", fontSize = 11.sp)
+                        Text(tr("car_logs_dialog.select_all"), fontSize = 11.sp)
                     }
                     TextButton(
                         onClick = { selectedIds = emptySet() }
                     ) {
-                        Text("Clear", fontSize = 11.sp)
+                        Text(tr("common.clear"), fontSize = 11.sp)
                     }
                 }
             }
@@ -293,14 +295,14 @@ fun CarLogsModalDialog(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "No Recent Car Test Logs Found",
+                    text = tr("car_logs_dialog.empty_title"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Run a 10-Min Dynamic Drive Test, a DTC Scan in Diagnostics, or connect your OBD-II device to record a timestamped diagnostic snapshot.",
+                    text = tr("car_logs_dialog.empty_subtitle"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -318,7 +320,7 @@ fun CarLogsModalDialog(
                 ) {
                     Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (canSnapshotCurrentState) "Record Current Car State as Log" else "Connect OBD-II to Record Snapshot")
+                    Text(tr(if (canSnapshotCurrentState) "car_logs_dialog.record_current" else "car_logs_dialog.connect_to_record"))
                 }
             }
         } else {
@@ -434,7 +436,7 @@ private fun CarLogItemCard(
             ) {
                 Icon(
                     Icons.Default.DeleteOutline,
-                    contentDescription = "Delete Log",
+                    contentDescription = tr("car_logs_dialog.delete_log"),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp)
                 )
@@ -460,7 +462,7 @@ private fun CarLogItemCard(
         }
 
         Text(
-            text = "Protocol: ${log.protocolUsed} • Adapter: ${log.adapterName}",
+            text = tr("car_logs_dialog.protocol_adapter", "protocol" to log.protocolUsed, "adapter" to log.adapterName),
             style = MaterialTheme.typography.labelSmall,
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -483,13 +485,13 @@ private fun CarLogItemCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Drive Test Score: ${log.driveTestScore}/100",
+                            text = tr("car_logs_dialog.drive_test_score", "score" to log.driveTestScore),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = CleanGreenDark
                         )
                         Text(
-                            text = "${log.driveTestStepsPassed ?: 0}/${log.driveTestTotalSteps ?: 7} Steps Passed",
+                            text = tr("car_logs_dialog.steps_passed", "passed" to (log.driveTestStepsPassed ?: 0), "total" to (log.driveTestTotalSteps ?: 7)),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -529,9 +531,9 @@ private fun CarLogItemCard(
 
         Text(
             text = if (log.dtcCodes.isEmpty()) {
-                "DTCs: 0 Trouble Codes"
+                tr("car_logs_dialog.dtcs_zero")
             } else {
-                "DTCs (${log.dtcCodes.size}): ${log.dtcCodes.joinToString(", ")}"
+                tr("car_logs_dialog.dtcs_count", "count" to log.dtcCodes.size, "codes" to log.dtcCodes.joinToString(", "))
             },
             style = MaterialTheme.typography.labelSmall,
             fontSize = 11.sp,

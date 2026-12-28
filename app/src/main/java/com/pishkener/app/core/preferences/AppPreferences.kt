@@ -149,6 +149,23 @@ class AppPreferences(context: Context) {
         _darkMode.value = enabled
     }
 
+    private val _languageCode = MutableStateFlow(prefs.getString(KEY_LANGUAGE_CODE, "en") ?: "en")
+    val languageCode: StateFlow<String> = _languageCode.asStateFlow()
+
+    private val _languagePath = MutableStateFlow(prefs.getString(KEY_LANGUAGE_PATH, "EN.json") ?: "EN.json")
+    val languagePath: StateFlow<String> = _languagePath.asStateFlow()
+
+    fun saveLanguage(code: String, path: String) {
+        val cleanCode = code.trim().ifBlank { "en" }
+        val cleanPath = path.trim().ifBlank { "EN.json" }
+        prefs.edit()
+            .putString(KEY_LANGUAGE_CODE, cleanCode)
+            .putString(KEY_LANGUAGE_PATH, cleanPath)
+            .apply()
+        _languageCode.value = cleanCode
+        _languagePath.value = cleanPath
+    }
+
     fun saveAiProvider(provider: AiProvider) {
         prefs.edit().putString(KEY_AI_PROVIDER, provider.id).apply()
         _aiProvider.value = provider
@@ -264,5 +281,7 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_RUN_READ_ONLY_AI = "auto_run_read_only_ai"
         private const val KEY_HAS_CONFIGURED_CAR_PROFILE = "has_configured_car_profile"
         private const val KEY_DARK_MODE = "dark_mode"
+        private const val KEY_LANGUAGE_CODE = "app_language_code"
+        private const val KEY_LANGUAGE_PATH = "app_language_path"
     }
 }

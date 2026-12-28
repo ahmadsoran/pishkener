@@ -51,6 +51,9 @@ import androidx.compose.ui.unit.sp
 import com.pishkener.app.core.model.ObdConnectionState
 import com.pishkener.app.core.model.StepStatus
 import com.pishkener.app.data.PishkenerRepository
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.TranslationManager
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.LocalPishkenerColors
 import com.pishkener.app.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.launch
@@ -76,8 +79,9 @@ fun ObdConnectionHealthDialog(
     var isRunningDiag by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
 
+    val readyText = tr("common.ready")
     var terminalInput by remember { mutableStateOf("ATRV") }
-    var terminalOutput by remember { mutableStateOf("Ready.") }
+    var terminalOutput by remember { mutableStateOf(readyText) }
     var isSendingCmd by remember { mutableStateOf(false) }
     var pendingRaw by remember { mutableStateOf<String?>(null) }
 
@@ -86,23 +90,24 @@ fun ObdConnectionHealthDialog(
             isSendingCmd = true
             val res = repository.sendRawAtCommand(cmd)
             isSendingCmd = false
-            terminalOutput = if (res.isSuccess) "> $cmd\n${res.getOrThrow()}" else "> $cmd\nERROR: ${res.exceptionOrNull()?.message}"
+            terminalOutput = if (res.isSuccess) "> $cmd\n${res.getOrThrow()}"
+            else "> $cmd\n${TranslationManager.t("obd_health.error_prefix", "message" to (res.exceptionOrNull()?.message ?: ""))}"
         }
     }
 
     pendingRaw?.let { cmd ->
         ObdCommandConfirmDialog(
-            commandName = "Raw command",
+            commandName = tr("obd_health.raw_command"),
             commandHex = cmd,
             enabled = isConnected && !isBusyDriveTest,
-            description = "Non-read-only command sent directly to adapter/ECU.",
+            description = tr("obd_health.raw_command_desc"),
             onConfirm = { pendingRaw = null; sendCmd(cmd) },
             onDismiss = { pendingRaw = null }
         )
     }
 
     PishkenerDialog(
-        title = "OBD Link Inspector",
+        title = tr("obd_health.title"),
         subtitle = "${health.protocolName} · ${health.pollModeLabel}",
         icon = Icons.Rounded.Cable,
         maxHeightFraction = 0.86f,
@@ -126,28 +131,28 @@ fun ObdConnectionHealthDialog(
                         if (isRunningDiag) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Testing...")
+                            Text(tr("obd_health.testing"))
                         } else {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Check Link")
+                            Text(tr("obd_health.check_link"))
                         }
                     }
                     when {
-                        isConnecting -> OutlinedButton(onClick = { repository.cancelConnect() }, shape = RoundedCornerShape(10.dp)) { Text("Cancel") }
+                        isConnecting -> OutlinedButton(onClick = { repository.cancelConnect() }, shape = RoundedCornerShape(10.dp)) { Text(tr("common.cancel")) }
                         isConnected -> OutlinedButton(onClick = { scope.launch { repository.disconnect() } }, shape = RoundedCornerShape(10.dp)) {
-                            Text("Disconnect", color = sem.fault)
+                            Text(tr("common.disconnect"), color = sem.fault)
                         }
-                        else -> OutlinedButton(onClick = { scope.launch { repository.connect() } }, shape = RoundedCornerShape(10.dp)) { Text("Connect") }
+                        else -> OutlinedButton(onClick = { scope.launch { repository.connect() } }, shape = RoundedCornerShape(10.dp)) { Text(tr("common.connect")) }
                     }
                 }
             } else {
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) { Text("Close") }
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) { Text(tr("common.close")) }
             }
         }
     ) {
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            listOf("Health", "AT Monitor").forEachIndexed { idx, label ->
+            listOf(tr("obd_health.tab_health"), tr("obd_health.tab_at_monitor")).forEachIndexed { idx, label ->
                 SegmentedButton(
                     selected = selectedTab == idx,
                     onClick = { selectedTab = idx },
@@ -163,23 +168,23 @@ fun ObdConnectionHealthDialog(
             if (tab == 0) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricMiniCard("BATTERY", health.batteryVoltage, Modifier.weight(1f))
-                        MetricMiniCard("RATE", if (health.queriesPerSecond > 0f) String.format(Locale.US, "%.1f q/s", health.queriesPerSecond) else "Idle", Modifier.weight(1f))
+                        MetricMiniCard(tr("obd_health.metric_battery"), health.batteryVoltage, Modifier.weight(1f))
+                        MetricMiniCard(tr("obd_health.metric_rate"), if (health.queriesPerSecond > 0f) String.format(Locale.US, "%.1f q/s", health.queriesPerSecond) else tr("obd_health.metric_idle"), Modifier.weight(1f))
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricMiniCard("RTT", if (health.roundTripTimeMs > 0L) "${health.roundTripTimeMs} ms" else "—", Modifier.weight(1f))
-                        MetricMiniCard("PIDS", "${health.supportedPidCount}", Modifier.weight(1f))
+                        MetricMiniCard(tr("obd_health.metric_rtt"), if (health.roundTripTimeMs > 0L) "${health.roundTripTimeMs} ms" else "—", Modifier.weight(1f))
+                        MetricMiniCard(tr("obd_health.metric_pids"), "${health.supportedPidCount}", Modifier.weight(1f))
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricMiniCard("MODE", health.pollModeLabel, Modifier.weight(1f))
-                        MetricMiniCard("DROPS", "${health.droppedFrames}", Modifier.weight(1f))
+                        MetricMiniCard(tr("obd_health.metric_mode"), health.pollModeLabel, Modifier.weight(1f))
+                        MetricMiniCard(tr("obd_health.metric_drops"), "${health.droppedFrames}", Modifier.weight(1f))
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
-                    SectionLabel("Handshake Steps")
+                    SectionLabel(tr("obd_health.handshake_steps"))
                     if (health.diagnosticSteps.isEmpty()) {
                         Text(
-                            "Tap Check Link to verify adapter, battery voltage, protocol lock, and ECU polling.",
+                            tr("obd_health.handshake_hint"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -210,59 +215,61 @@ fun ObdConnectionHealthDialog(
                     }
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("ATI", "ATRV", "ATDP", "0100", "03").forEach { quick ->
-                            OutlinedButton(
-                                onClick = { terminalInput = quick; sendCmd(quick) },
-                                enabled = isConnected && !isSendingCmd,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(quick, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                LtrContent {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("ATI", "ATRV", "ATDP", "0100", "03").forEach { quick ->
+                                OutlinedButton(
+                                    onClick = { terminalInput = quick; sendCmd(quick) },
+                                    enabled = isConnected && !isSendingCmd,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(quick, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                }
                             }
                         }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = terminalInput,
-                            onValueChange = { terminalInput = it.uppercase() },
-                            placeholder = { Text("AT or hex") },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                val cmd = terminalInput.trim()
-                                if (cmd.isNotBlank()) {
-                                    if (isReadOnlyObdCommand(cmd)) sendCmd(cmd) else pendingRaw = cmd
-                                }
-                            },
-                            enabled = isConnected && !isSendingCmd && terminalInput.isNotBlank()
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(sem.codeBackground)
-                            .padding(10.dp)
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-                            Text(
-                                text = terminalOutput,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                color = sem.codeText,
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = terminalInput,
+                                onValueChange = { terminalInput = it.uppercase() },
+                                placeholder = { Text(tr("obd_health.at_placeholder")) },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(
-                                onClick = { clipboard.setText(AnnotatedString(terminalOutput)) },
-                                modifier = Modifier.size(24.dp)
+                                onClick = {
+                                    val cmd = terminalInput.trim()
+                                    if (cmd.isNotBlank()) {
+                                        if (isReadOnlyObdCommand(cmd)) sendCmd(cmd) else pendingRaw = cmd
+                                    }
+                                },
+                                enabled = isConnected && !isSendingCmd && terminalInput.isNotBlank()
                             ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = tr("common.send"), tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(sem.codeBackground)
+                                .padding(10.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                                Text(
+                                    text = terminalOutput,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    color = sem.codeText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { clipboard.setText(AnnotatedString(terminalOutput)) },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = tr("common.copy"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                }
                             }
                         }
                     }

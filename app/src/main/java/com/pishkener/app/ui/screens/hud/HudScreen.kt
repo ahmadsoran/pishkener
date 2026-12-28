@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import com.pishkener.app.core.model.ObdConnectionState
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.pid.StandardPids
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.AutomotiveBlueDark
 import com.pishkener.app.ui.theme.CleanGreenDark
 import com.pishkener.app.ui.theme.ErrorRedDark
@@ -97,79 +99,81 @@ fun HudScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { mirrored = !mirrored }) {
-                Icon(Icons.Rounded.Flip, contentDescription = "Toggle Mirror", tint = Color(0xFF8C95A6))
+                Icon(Icons.Rounded.Flip, contentDescription = tr("hud.toggle_mirror"), tint = Color(0xFF8C95A6))
             }
             Text(
-                text = if (mirrored) "WINDSHIELD MIRROR" else "DIRECT VIEW",
+                text = tr(if (mirrored) "hud.windshield_mirror" else "hud.direct_view"),
                 color = Color(0xFF5A6270),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 1.2.sp
             )
             IconButton(onClick = onClose) {
-                Icon(Icons.Rounded.Close, contentDescription = "Exit HUD", tint = Color(0xFF8C95A6))
+                Icon(Icons.Rounded.Close, contentDescription = tr("hud.exit_hud"), tint = Color(0xFF8C95A6))
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { scaleX = if (mirrored) -1f else 1f },
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // RPM shift bar
-            val segments = 16
-            Row(
-                modifier = Modifier.fillMaxWidth(0.88f).height(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+        LtrContent {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { scaleX = if (mirrored) -1f else 1f },
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                for (i in 0 until segments) {
-                    val active = isLive && (i / segments.toFloat()) < rpmFrac
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(if (active) shiftColor else Color(0xFF1A1E26))
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(28.dp))
-
-            Text(
-                text = if (isLive && speed != null) "$speed" else "—",
-                style = TabularNumberStyle.copy(fontSize = 124.sp, fontWeight = FontWeight.Bold, letterSpacing = (-4).sp),
-                color = Color.White
-            )
-            Text(
-                text = "KM/H",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 2.sp,
-                color = Color(0xFF8C95A6)
-            )
-
-            Spacer(modifier = Modifier.height(36.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                HudMetric("RPM", if (isLive && rpm != null) "$rpm" else "—", Color.White)
-                HudMetric(
-                    "ECT",
-                    if (isLive && coolant != null) "${coolant}°C" else "—",
-                    when {
-                        !isLive || coolant == null -> Color(0xFF8C95A6)
-                        coolant >= 108 -> ErrorRedDark
-                        coolant >= 100 -> WarningAmberDark
-                        else -> CleanGreenDark
+                // RPM shift bar
+                val segments = 16
+                Row(
+                    modifier = Modifier.fillMaxWidth(0.88f).height(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (i in 0 until segments) {
+                        val active = isLive && (i / segments.toFloat()) < rpmFrac
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (active) shiftColor else Color(0xFF1A1E26))
+                        )
                     }
+                }
+
+                Spacer(modifier = Modifier.height(28.dp))
+
+                Text(
+                    text = if (isLive && speed != null) "$speed" else "—",
+                    style = TabularNumberStyle.copy(fontSize = 124.sp, fontWeight = FontWeight.Bold, letterSpacing = (-4).sp),
+                    color = Color.White
                 )
-                HudMetric("LOAD", if (isLive && load != null) "$load%" else "—", Color.White)
-                HudMetric("BATT", if (isLive && batt != null) String.format(Locale.US, "%.1fV", batt) else "—", Color(0xFFD6E6FF))
+                Text(
+                    text = tr("hud.speed_unit").uppercase(),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 2.sp,
+                    color = Color(0xFF8C95A6)
+                )
+
+                Spacer(modifier = Modifier.height(36.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    HudMetric(tr("hud.rpm_label"), if (isLive && rpm != null) "$rpm" else "—", Color.White)
+                    HudMetric(
+                        tr("hud.coolant_label"),
+                        if (isLive && coolant != null) "${coolant}°C" else "—",
+                        when {
+                            !isLive || coolant == null -> Color(0xFF8C95A6)
+                            coolant >= 108 -> ErrorRedDark
+                            coolant >= 100 -> WarningAmberDark
+                            else -> CleanGreenDark
+                        }
+                    )
+                    HudMetric(tr("hud.load_label"), if (isLive && load != null) "$load%" else "—", Color.White)
+                    HudMetric(tr("hud.battery_label"), if (isLive && batt != null) String.format(Locale.US, "%.1fV", batt) else "—", Color(0xFFD6E6FF))
+                }
             }
         }
     }

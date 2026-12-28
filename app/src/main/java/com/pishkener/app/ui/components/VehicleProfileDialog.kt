@@ -18,16 +18,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,6 +61,10 @@ import com.pishkener.app.core.database.entity.VehicleEntity
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.ai.AiProvider
 import com.pishkener.app.domain.ai.VehicleProfileGenerationResult
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.TranslationManager
+import com.pishkener.app.translation.currentLanguage
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.theme.LocalPishkenerColors
 import kotlinx.coroutines.launch
 
@@ -75,6 +82,9 @@ fun ForcedInitialCarProfileSetupScreen(
     val scope = rememberCoroutineScope()
     val sem = LocalPishkenerColors.current
     val vehicles by repository.allVehicles.collectAsState(initial = emptyList())
+    val availableLanguages by TranslationManager.availableLanguages.collectAsState()
+    val activeLang = currentLanguage()
+    var showLangMenu by remember { mutableStateOf(false) }
 
     var make by remember { mutableStateOf("") }
     var model by remember { mutableStateOf("") }
@@ -86,6 +96,11 @@ fun ForcedInitialCarProfileSetupScreen(
     var notes by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+
+    val errMakeModel = tr("initial_setup.err_make_model")
+    val errYear = tr("initial_setup.err_year")
+    val errDisp = tr("initial_setup.err_displacement")
+    val errSave = tr("initial_setup.err_save")
 
     Surface(
         modifier = Modifier
@@ -102,13 +117,34 @@ fun ForcedInitialCarProfileSetupScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             ScreenHeader(
-                title = "Add your car",
-                subtitle = "Used for OBD protocol defaults and diagnostic logs",
-                icon = Icons.Rounded.DirectionsCar
+                title = tr("initial_setup.title"),
+                subtitle = tr("initial_setup.subtitle"),
+                icon = Icons.Rounded.DirectionsCar,
+                trailing = {
+                    if (availableLanguages.isNotEmpty()) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { showLangMenu = true },
+                            leadingIcon = { Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text(activeLang.title, fontSize = 11.sp, maxLines = 1) }
+                        )
+                        DropdownMenu(expanded = showLangMenu, onDismissRequest = { showLangMenu = false }) {
+                            availableLanguages.forEach { lang ->
+                                DropdownMenuItem(
+                                    text = { Text(lang.title) },
+                                    onClick = {
+                                        showLangMenu = false
+                                        TranslationManager.selectLanguage(lang)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             )
 
             if (vehicles.isNotEmpty()) {
-                SectionLabel("Saved Vehicles")
+                SectionLabel(tr("initial_setup.saved_vehicles"))
                 DiagnosticCard(padding = 8.dp) {
                     vehicles.forEachIndexed { idx, v ->
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
@@ -128,37 +164,37 @@ fun ForcedInitialCarProfileSetupScreen(
                                 Text("${v.year} ${v.make} ${v.model} ${v.trim}", style = MaterialTheme.typography.titleSmall)
                                 Text("${v.engineCode} · ${v.engineDisplacementLiters}L ${v.fuelType}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text("Continue", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(tr("initial_setup.continue"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
             }
 
             DiagnosticCard(padding = 14.dp) {
-                SectionLabel("Vehicle Details")
+                SectionLabel(tr("initial_setup.vehicle_details"))
                 Spacer(modifier = Modifier.height(10.dp))
-                OutlinedTextField(value = make, onValueChange = { make = it }, label = { Text("Make *") }, placeholder = { Text("Toyota, Honda, BMW, Mitsubishi") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = make, onValueChange = { make = it }, label = { Text(tr("initial_setup.make_required")) }, placeholder = { Text(tr("initial_setup.make_placeholder")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model *") }, placeholder = { Text("Camry, Civic, 328i, Galant") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text(tr("initial_setup.model_required")) }, placeholder = { Text(tr("initial_setup.model_placeholder")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = yearStr,
                         onValueChange = { yearStr = it.filter(Char::isDigit).take(4) },
-                        label = { Text("Year *") },
+                        label = { Text(tr("initial_setup.year_required")) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(value = trim, onValueChange = { trim = it }, label = { Text("Trim") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = trim, onValueChange = { trim = it }, label = { Text(tr("initial_setup.trim")) }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = engine, onValueChange = { engine = it }, label = { Text("Engine") }, placeholder = { Text("4G64, 2AR-FE") }, singleLine = true, modifier = Modifier.weight(2f))
+                    OutlinedTextField(value = engine, onValueChange = { engine = it }, label = { Text(tr("initial_setup.engine")) }, placeholder = { Text(tr("initial_setup.engine_placeholder")) }, singleLine = true, modifier = Modifier.weight(2f))
                     OutlinedTextField(
                         value = displacementStr,
                         onValueChange = { displacementStr = it },
-                        label = { Text("Liters") },
+                        label = { Text(tr("initial_setup.liters")) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -170,13 +206,13 @@ fun ForcedInitialCarProfileSetupScreen(
                         FilterChip(
                             selected = fuelType == fuel,
                             onClick = { fuelType = fuel },
-                            label = { Text(fuel.lowercase().replaceFirstChar(Char::uppercase), fontSize = 11.sp, maxLines = 1) },
+                            label = { Text(tr("vehicle_dialog.fuel_${fuel.lowercase()}"), fontSize = 11.sp, maxLines = 1) },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes (optional)") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(tr("initial_setup.notes_optional")) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
 
                 errorMessage?.let {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -189,9 +225,9 @@ fun ForcedInitialCarProfileSetupScreen(
                         val parsedYear = yearStr.toIntOrNull()
                         val parsedDisp = displacementStr.toDoubleOrNull()
                         when {
-                            make.isBlank() || model.isBlank() -> { errorMessage = "Enter make and model."; return@Button }
-                            parsedYear == null || parsedYear !in 1980..2030 -> { errorMessage = "Enter a valid year (1980–2030)."; return@Button }
-                            parsedDisp == null || parsedDisp <= 0.0 -> { errorMessage = "Enter a valid displacement in liters."; return@Button }
+                            make.isBlank() || model.isBlank() -> { errorMessage = errMakeModel; return@Button }
+                            parsedYear == null || parsedYear !in 1980..2030 -> { errorMessage = errYear; return@Button }
+                            parsedDisp == null || parsedDisp <= 0.0 -> { errorMessage = errDisp; return@Button }
                         }
                         isSaving = true
                         errorMessage = null
@@ -208,7 +244,7 @@ fun ForcedInitialCarProfileSetupScreen(
                             )
                             isSaving = false
                             if (res.isSuccess) onProfileConfirmed()
-                            else errorMessage = res.exceptionOrNull()?.message ?: "Could not save vehicle"
+                            else errorMessage = res.exceptionOrNull()?.message ?: errSave
                         }
                     },
                     enabled = !isSaving,
@@ -218,7 +254,7 @@ fun ForcedInitialCarProfileSetupScreen(
                     if (isSaving) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                     else Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save & Continue")
+                    Text(tr("initial_setup.save_continue"))
                 }
             }
         }
@@ -249,14 +285,14 @@ fun VehicleProfileDialog(
     }
 
     PishkenerDialog(
-        title = "Garage",
-        subtitle = "${vehicles.size} saved profile${if (vehicles.size == 1) "" else "s"}",
+        title = tr("vehicle_dialog.garage_title"),
+        subtitle = tr(if (vehicles.size == 1) "vehicle_dialog.profiles_one" else "vehicle_dialog.profiles_other", "count" to vehicles.size),
         icon = Icons.Rounded.DirectionsCar,
         onDismissRequest = onDismiss,
         maxHeightFraction = 0.85f,
         footer = {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text("Close") }
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text(tr("common.close")) }
                 Button(
                     onClick = { editingVehicle = null; showEditor = true },
                     modifier = Modifier.weight(1f),
@@ -264,7 +300,7 @@ fun VehicleProfileDialog(
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Add car")
+                    Text(tr("vehicle_dialog.add_car"))
                 }
             }
         }
@@ -274,7 +310,7 @@ fun VehicleProfileDialog(
         }
 
         if (vehicles.isEmpty()) {
-            Text("No vehicles saved yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr("vehicle_dialog.no_vehicles"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 vehicles.forEach { v ->
@@ -292,15 +328,15 @@ fun VehicleProfileDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${v.year} ${v.make} ${v.model}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${v.trim} · ${v.engineCode} · ${counts?.second ?: 0} OEM cmds",
+                                tr("vehicle_dialog.oem_cmds_summary", "trim" to v.trim, "engine" to v.engineCode, "count" to (counts?.second ?: 0)),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (isActive) StatusPill(text = "Active", color = sem.live, modifier = Modifier.padding(end = 6.dp))
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        if (isActive) StatusPill(text = tr("common.active"), color = sem.live, modifier = Modifier.padding(end = 6.dp))
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -309,6 +345,9 @@ fun VehicleProfileDialog(
 
     detailVehicle?.let { v ->
         val counts = commandCounts[v.id]
+        val activeFmt = tr("vehicle_dialog.active_feedback", "vehicle" to "${v.year} ${v.make} ${v.model}")
+        val removedFmt = tr("vehicle_dialog.removed")
+        val cannotDeleteFmt = tr("vehicle_dialog.cannot_delete")
         PishkenerDialog(
             title = "${v.year} ${v.make} ${v.model}",
             subtitle = "${v.trim} · ${v.engineCode}",
@@ -321,28 +360,28 @@ fun VehicleProfileDialog(
                             onClick = {
                                 scope.launch {
                                     val res = repository.selectActiveVehicle(v.id)
-                                    feedback = if (res.isSuccess) "Active: ${v.year} ${v.make} ${v.model}" to false
-                                    else (res.exceptionOrNull()?.message ?: "Failed") to true
+                                    feedback = if (res.isSuccess) activeFmt to false
+                                    else (res.exceptionOrNull()?.message ?: TranslationManager.t("common.error")) to true
                                     detailVehicle = null
                                 }
                             },
                             enabled = !isDriveBusy,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp)
-                        ) { Text("Set Active") }
+                        ) { Text(tr("vehicle_dialog.set_active")) }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { detailVehicle = null; editingVehicle = v; showEditor = true }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
                             Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Edit")
+                            Text(tr("common.edit"))
                         }
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
                                     val res = repository.deleteVehicleProfile(v.id)
-                                    feedback = if (res.isSuccess) "Removed" to false
-                                    else (res.exceptionOrNull()?.message ?: "Cannot delete") to true
+                                    feedback = if (res.isSuccess) removedFmt to false
+                                    else (res.exceptionOrNull()?.message ?: cannotDeleteFmt) to true
                                     detailVehicle = null
                                 }
                             },
@@ -352,20 +391,20 @@ fun VehicleProfileDialog(
                         ) {
                             Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(15.dp), tint = if (vehicles.size > 1 && !isDriveBusy) sem.fault else MaterialTheme.colorScheme.outline)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Delete", color = if (vehicles.size > 1 && !isDriveBusy) sem.fault else MaterialTheme.colorScheme.outline)
+                            Text(tr("common.delete"), color = if (vehicles.size > 1 && !isDriveBusy) sem.fault else MaterialTheme.colorScheme.outline)
                         }
                     }
                 }
             }
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SpecLine("Powertrain", "${v.engineDisplacementLiters}L ${v.fuelType} (${v.engineCode})")
-                SpecLine("Protocol", v.preferredProtocol ?: "Automatic OBD-II")
-                SpecLine("Header", v.targetHeader ?: "AUTO")
-                SpecLine("Commands", "${counts?.first ?: 0} std + ${counts?.second ?: 0} OEM")
+                SpecLine(tr("vehicle_dialog.spec_powertrain"), "${v.engineDisplacementLiters}L ${v.fuelType} (${v.engineCode})")
+                SpecLine(tr("vehicle_dialog.spec_protocol"), v.preferredProtocol ?: tr("vehicle_dialog.auto_protocol"))
+                SpecLine(tr("vehicle_dialog.spec_header"), v.targetHeader ?: tr("vehicle_dialog.auto_header"))
+                SpecLine(tr("vehicle_dialog.spec_commands"), tr("vehicle_dialog.spec_commands_val", "std" to (counts?.first ?: 0), "oem" to (counts?.second ?: 0)))
                 if (!v.notes.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    SectionLabel("Notes")
+                    SectionLabel(tr("vehicle_dialog.spec_notes"))
                     Text(v.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -379,12 +418,12 @@ fun VehicleProfileDialog(
             onDismiss = { showEditor = false },
             onSaved = { v ->
                 showEditor = false
-                feedback = "Saved ${v.year} ${v.make} ${v.model}" to false
+                feedback = TranslationManager.t("vehicle_dialog.saved_feedback", "vehicle" to "${v.year} ${v.make} ${v.model}") to false
                 scope.launch { commandCounts[v.id] = repository.getCommandCountsForVehicle(v.id) }
             },
             onAiGenerated = { res ->
                 showEditor = false
-                feedback = "AI saved ${res.supportedLivePidsCount + res.supportedModuleDiagnosticsCount} OEM commands" to false
+                feedback = TranslationManager.t("vehicle_dialog.ai_saved_feedback", "count" to (res.supportedLivePidsCount + res.supportedModuleDiagnosticsCount)) to false
                 scope.launch { commandCounts[res.vehicle.id] = repository.getCommandCountsForVehicle(res.vehicle.id) }
             }
         )
@@ -428,9 +467,16 @@ private fun VehicleEditorDialog(
     var isGenerating by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val errMakeModel = tr("vehicle_dialog.err_make_model")
+    val errYear = tr("vehicle_dialog.err_year")
+    val errDisp = tr("vehicle_dialog.err_displacement")
+    val errSaveFailed = tr("vehicle_dialog.err_save_failed")
+    val errAiKey = tr("vehicle_dialog.err_ai_key", "provider" to activeProvider.localizedShortName())
+    val errAiFailed = tr("vehicle_dialog.err_ai_failed")
+
     PishkenerDialog(
-        title = if (initialVehicle != null) "Edit vehicle" else "New vehicle",
-        subtitle = "Saved to local garage database",
+        title = tr(if (initialVehicle != null) "vehicle_dialog.edit_title" else "vehicle_dialog.new_title"),
+        subtitle = tr("vehicle_dialog.editor_subtitle"),
         icon = if (initialVehicle != null) Icons.Rounded.Edit else Icons.Rounded.Add,
         dismissible = !isSaving && !isGenerating,
         onDismissRequest = { if (!isSaving && !isGenerating) onDismiss() },
@@ -441,9 +487,9 @@ private fun VehicleEditorDialog(
                         val yr = yearStr.toIntOrNull()
                         val disp = dispStr.toDoubleOrNull()
                         when {
-                            make.isBlank() || model.isBlank() -> { errorMsg = "Make and model are required."; return@Button }
-                            yr == null || yr !in 1980..2030 -> { errorMsg = "Year must be between 1980 and 2030."; return@Button }
-                            disp == null || disp <= 0.0 -> { errorMsg = "Displacement must be greater than 0."; return@Button }
+                            make.isBlank() || model.isBlank() -> { errorMsg = errMakeModel; return@Button }
+                            yr == null || yr !in 1980..2030 -> { errorMsg = errYear; return@Button }
+                            disp == null || disp <= 0.0 -> { errorMsg = errDisp; return@Button }
                         }
                         isSaving = true
                         errorMsg = null
@@ -461,7 +507,7 @@ private fun VehicleEditorDialog(
                             )
                             isSaving = false
                             if (res.isSuccess) onSaved(res.getOrThrow())
-                            else errorMsg = res.exceptionOrNull()?.message ?: "Save failed"
+                            else errorMsg = res.exceptionOrNull()?.message ?: errSaveFailed
                         }
                     },
                     enabled = !isSaving && !isGenerating,
@@ -471,16 +517,16 @@ private fun VehicleEditorDialog(
                     if (isSaving) CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                     else Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save Vehicle")
+                    Text(tr("vehicle_dialog.save_vehicle"))
                 }
                 OutlinedButton(
                     onClick = {
                         val yr = yearStr.toIntOrNull() ?: 2018
                         val keyToUse = keyDraft.trim().ifBlank { savedKey.trim() }
-                        if (make.isBlank() || model.isBlank()) { errorMsg = "Make and model are required."; return@OutlinedButton }
+                        if (make.isBlank() || model.isBlank()) { errorMsg = errMakeModel; return@OutlinedButton }
                         if (keyToUse.isBlank()) {
                             showKeyField = true
-                            errorMsg = "Enter your ${activeProvider.shortName} API key to search OEM commands."
+                            errorMsg = errAiKey
                             return@OutlinedButton
                         }
                         if (keyDraft.isNotBlank() && keyDraft != savedKey) {
@@ -492,7 +538,7 @@ private fun VehicleEditorDialog(
                             val res = repository.generateCarProfileWithAi(make, model, yr, trim, engine, notes, initialVehicle?.id)
                             isGenerating = false
                             if (res.isSuccess) onAiGenerated(res.getOrThrow())
-                            else errorMsg = res.exceptionOrNull()?.message ?: "AI OEM search failed"
+                            else errorMsg = res.exceptionOrNull()?.message ?: errAiFailed
                         }
                     },
                     enabled = !isSaving && !isGenerating,
@@ -502,31 +548,31 @@ private fun VehicleEditorDialog(
                     if (isGenerating) CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
                     else Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isGenerating) "Searching OEM docs..." else "Find OEM Commands with AI")
+                    Text(tr(if (isGenerating) "vehicle_dialog.searching_oem" else "vehicle_dialog.find_oem_ai"))
                 }
             }
         }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = make, onValueChange = { make = it }, label = { Text("Make") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = make, onValueChange = { make = it }, label = { Text(tr("vehicle_dialog.field_make")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text(tr("vehicle_dialog.field_model")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = yearStr,
                     onValueChange = { yearStr = it.filter(Char::isDigit).take(4) },
-                    label = { Text("Year") },
+                    label = { Text(tr("vehicle_dialog.field_year")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(value = trim, onValueChange = { trim = it }, label = { Text("Trim") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = trim, onValueChange = { trim = it }, label = { Text(tr("vehicle_dialog.field_trim")) }, singleLine = true, modifier = Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = engine, onValueChange = { engine = it }, label = { Text("Engine") }, singleLine = true, modifier = Modifier.weight(2f))
+                OutlinedTextField(value = engine, onValueChange = { engine = it }, label = { Text(tr("vehicle_dialog.field_engine")) }, singleLine = true, modifier = Modifier.weight(2f))
                 OutlinedTextField(
                     value = dispStr,
                     onValueChange = { dispStr = it },
-                    label = { Text("Liters") },
+                    label = { Text(tr("vehicle_dialog.field_liters")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -537,21 +583,23 @@ private fun VehicleEditorDialog(
                     FilterChip(
                         selected = fuelType == fuel,
                         onClick = { fuelType = fuel },
-                        label = { Text(fuel.lowercase().replaceFirstChar(Char::uppercase), fontSize = 10.5.sp, maxLines = 1) },
+                        label = { Text(tr("vehicle_dialog.fuel_${fuel.lowercase()}"), fontSize = 10.5.sp, maxLines = 1) },
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
-            OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+            OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(tr("vehicle_dialog.field_notes")) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
             if (showKeyField) {
-                OutlinedTextField(
-                    value = keyDraft,
-                    onValueChange = { keyDraft = it },
-                    label = { Text("${activeProvider.shortName} API Key") },
-                    leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                LtrContent {
+                    OutlinedTextField(
+                        value = keyDraft,
+                        onValueChange = { keyDraft = it },
+                        label = { Text(tr("settings.api_key_label", "provider" to activeProvider.localizedShortName())) },
+                        leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
             errorMsg?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = sem.fault) }
         }

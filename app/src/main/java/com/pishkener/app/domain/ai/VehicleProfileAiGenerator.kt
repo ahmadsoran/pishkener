@@ -5,6 +5,8 @@ import com.pishkener.app.core.database.PishkenerDatabase
 import com.pishkener.app.core.database.entity.CommandCategory
 import com.pishkener.app.core.database.entity.VehicleCommandEntity
 import com.pishkener.app.core.database.entity.VehicleEntity
+import com.pishkener.app.translation.AppLanguage
+import com.pishkener.app.translation.TranslationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -23,13 +25,18 @@ data class VehicleProfileGenerationResult(
 
 class VehicleProfileAiGenerator(
     private val geminiService: GeminiAiService,
-    private val database: PishkenerDatabase
+    private val database: PishkenerDatabase,
+    private val languageProvider: () -> AppLanguage = { TranslationManager.currentLanguage }
 ) {
 
     companion object {
         const val AI_UNVERIFIED_SAFETY_PREFIX =
             "DANGER — Unverified AI research: this hex may be wrong for your ECU, market, or firmware. " +
                 "Confirm with factory data or a trusted scan tool before any write, clear, or actuator command."
+
+        fun aiUnverifiedSafetyPrefix(): String =
+            TranslationManager.t("ai.safety.oem_unverified_prefix")
+                .let { if (it.startsWith("ai.safety.")) AI_UNVERIFIED_SAFETY_PREFIX else it }
     }
 
     suspend fun generateAndSaveProfile(
@@ -145,7 +152,13 @@ class VehicleProfileAiGenerator(
         engine: String,
         notes: String
     ): String {
+        val lang = languageProvider()
+        val langRule = TranslationManager.buildAiLanguageRule(lang)
         return """
+            $langRule
+
+            Write human-readable JSON fields ("name", "description", "safetyWarning", "notes") strictly in ${lang.title}. Keep JSON keys, "category" enums, "commandKey", and "commandHex" strictly untouched.
+
             You are an Elite Automotive Diagnostics & Protocol Reverse Engineering AI.
             Use Google Search aggressively. Cross-check factory service manuals, OEM workshop procedures,
             publicly leaked manufacturer diagnostic databases, enthusiast reverse-engineering writeups (e.g. Ross-Tech VCDS labels,
@@ -264,7 +277,7 @@ class VehicleProfileAiGenerator(
 
         val moduleSafety = cObj.optNullableString("safetyWarning")
         val mergedSafety = buildString {
-            append(AI_UNVERIFIED_SAFETY_PREFIX)
+            append(aiUnverifiedSafetyPrefix())
             if (!moduleSafety.isNullOrBlank()) {
                 append(' ')
                 append(moduleSafety)

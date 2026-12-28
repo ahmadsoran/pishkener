@@ -2,6 +2,8 @@ package com.pishkener.app.domain.ai
 
 import com.pishkener.app.core.model.ObdConnectionState
 import com.pishkener.app.domain.obd.Elm327Engine
+import com.pishkener.app.translation.AppLanguage
+import com.pishkener.app.translation.TranslationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -26,7 +28,8 @@ data class AiObdCommandResult(
  * executes on the adapter, and retries with new research until the task completes or limits hit.
  */
 class AiObdCommandAgent(
-    private val geminiService: GeminiAiService
+    private val geminiService: GeminiAiService,
+    private val languageProvider: () -> AppLanguage = { TranslationManager.currentLanguage }
 ) {
     private val maxAttempts = 8
 
@@ -41,17 +44,13 @@ class AiObdCommandAgent(
         requestCommandApproval: suspend (PendingAiObdCommand) -> Boolean
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!isTransportConnected || connectionState !is ObdConnectionState.Connected) {
-            onAssistantStatus(
-                "OBD adapter not connected. Pair or plug in your ELM327, tap Connect on the dashboard, then ask again."
-            )
+            onAssistantStatus(TranslationManager.t("ai.errors.obd_not_connected"))
             return@withContext Result.success("OBD not connected")
         }
 
         val healthProbe = sendRawCommand("0100").getOrNull().orEmpty()
         if (!elmEngine.isPositiveEcuResponse(healthProbe)) {
-            onAssistantStatus(
-                "Adapter linked but ECU did not answer `0100` ($healthProbe). Ignition ON, wait for protocol search, then retry or run Link Diagnostic."
-            )
+            onAssistantStatus(TranslationManager.t("ai.errors.ecu_silent_0100", "response" to healthProbe))
         }
 
         val executionLog = mutableListOf<AiObdCommandResult>()
@@ -62,7 +61,9 @@ class AiObdCommandAgent(
             val planPrompt = buildPlannerPrompt(userGoal, vehicleSummary, executionLog, attempt)
             val planJsonResult = geminiService.generateJsonContent(planPrompt)
             if (planJsonResult.isFailure) {
-                onAssistantStatus("AI planner failed: ${planJsonResult.exceptionOrNull()?.message}. Retrying…")
+                onAssistantStatus(
+                    TranslationManager.t("ai.errors.planner_failed", "error" to (planJsonResult.exceptionOrNull()?.message ?: ""))
+                )
                 continue
             }
             val plan = parsePlannerJson(planJsonResult.getOrThrow())
@@ -72,13 +73,13 @@ class AiObdCommandAgent(
                     return@withContext Result.success(plan.userMessage)
                 }
                 "need_connection" -> {
-                    onAssistantStatus(plan.userMessage.ifBlank { "Connect OBD-II first, then repeat your request." })
+                    onAssistantStatus(plan.userMessage.ifBlank { TranslationManager.t("ai.errors.need_connection") })
                     return@withContext Result.success(plan.userMessage)
                 }
                 "execute" -> {
                     val cmd = normalizeObdCommand(plan.command)
                     if (cmd.isBlank()) {
-                        onAssistantStatus("AI returned empty command on attempt $attempt — searching again…")
+                        onAssistantStatus(TranslationManager.t("ai.errors.empty_command", "attempt" to attempt))
                         continue
                     }
                     val approved = requestCommandApproval(
@@ -90,14 +91,16 @@ class AiObdCommandAgent(
                         )
                     )
                     if (!approved) {
-                        onAssistantStatus("OBD command `$cmd` skipped by you. Say if you want another attempt.")
+                        onAssistantStatus(TranslationManager.t("ai.errors.command_skipped", "command" to cmd))
                         return@withContext Result.success("User declined OBD command")
                     }
                     val respResult = sendRawCommand(cmd)
                     if (respResult.isFailure) {
                         val e = respResult.exceptionOrNull()
                         executionLog.add(AiObdCommandResult(cmd, e?.message ?: "error", succeeded = false))
-                        onAssistantStatus("Command `$cmd` failed: ${e?.message}. AI will search for another approach…")
+                        onAssistantStatus(
+                            TranslationManager.t("ai.errors.command_failed", "command" to cmd, "error" to (e?.message ?: ""))
+                        )
                         continue
                     }
                     val resp = respResult.getOrThrow()
@@ -117,9 +120,7 @@ class AiObdCommandAgent(
             }
         }
 
-        onAssistantStatus(
-            "Reached $maxAttempts OBD attempts without a clean finish. Check connection, ignition ON, and try a shorter request."
-        )
+        onAssistantStatus(TranslationManager.t("ai.errors.max_attempts", "max" to maxAttempts))
         Result.success("Max attempts reached")
     }
 
@@ -175,7 +176,13 @@ class AiObdCommandAgent(
         } else {
             log.joinToString("\n") { "- `${it.command}` → `${it.rawResponse}` (ok=${it.succeeded})" }
         }
+        val lang = languageProvider()
+        val langRule = TranslationManager.buildAiLanguageRule(lang)
         return """
+            $langRule
+
+            Write "purpose", "reasoning", and "userMessage" strictly in ${lang.title}. Keep JSON keys, "action", "afterExecute", and hex/AT "command" untouched.
+
             You are an OBD-II / ELM327 diagnostic agent (Torque Pro style SAE J1979).
             Vehicle: $vehicleSummary
             User goal: $userGoal

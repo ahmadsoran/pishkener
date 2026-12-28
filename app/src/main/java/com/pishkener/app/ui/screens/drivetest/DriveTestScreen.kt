@@ -50,6 +50,7 @@ import com.pishkener.app.core.model.ObdConnectionState
 import com.pishkener.app.data.PishkenerRepository
 import com.pishkener.app.domain.drivetest.DriveTestStatus
 import com.pishkener.app.domain.pid.StandardPids
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.components.ConnectionRequiredNotice
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.ScreenHeader
@@ -94,14 +95,14 @@ fun DriveTestScreen(
             .padding(top = 8.dp)
     ) {
         ScreenHeader(
-            title = "Drive Test",
-            subtitle = "Structured 7-step road check",
+            title = tr("drive_test.title"),
+            subtitle = tr("drive_test.subtitle"),
             trailing = {
                 if (state.isInProgress || isFinished) {
                     TextButton(onClick = { scope.launch { repository.resetDriveTest() } }) {
                         Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(3.dp))
-                        Text("Reset")
+                        Text(tr("common.reset"))
                     }
                 }
             }
@@ -117,7 +118,7 @@ fun DriveTestScreen(
                     ConnectionRequiredNotice(
                         isConnecting = connState is ObdConnectionState.Connecting,
                         onConnect = { scope.launch { repository.connect() } },
-                        message = "Connect an OBD-II adapter to run live drive test."
+                        message = tr("drive_test.connect_notice")
                     )
                 }
             }
@@ -152,23 +153,29 @@ fun DriveTestScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             StatusPill(
                                 text = when {
-                                    isFinished -> "COMPLETE"
-                                    isRunning -> "LIVE · STEP ${activeStep?.stepIndex ?: 1}/${state.steps.size}"
-                                    isPaused -> "PAUSED"
-                                    else -> "READY"
+                                    isFinished -> tr("drive_test.status_complete")
+                                    isRunning -> tr("drive_test.status_live", "index" to (activeStep?.stepIndex ?: 1), "total" to state.steps.size)
+                                    isPaused -> tr("drive_test.status_paused")
+                                    else -> tr("drive_test.status_ready")
                                 },
                                 color = ringColor,
                                 pulsing = isRunning
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = if (isFinished) "Score ${state.overallScore}/100" else activeStep?.stepTitle ?: "7-Step Dynamic Test",
+                                text = if (isFinished) tr("drive_test.score_label", "score" to state.overallScore)
+                                else activeStep?.let { tr("drive_test.step_${it.stepIndex}_title") } ?: tr("drive_test.default_title"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "RPM ${rpm ?: "—"} · ${speed ?: "—"} km/h · ${ect?.let { "${it}°C" } ?: "—"}",
+                                text = tr(
+                                    "drive_test.telemetry_line",
+                                    "rpm" to (rpm ?: "—"),
+                                    "speed" to (speed ?: "—"),
+                                    "coolant" to (ect?.let { "${it}°C" } ?: "—")
+                                ),
                                 style = TabularNumberStyle.copy(fontSize = 12.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -193,28 +200,28 @@ fun DriveTestScreen(
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Start Drive Test")
+                                Text(tr("drive_test.start"))
                             }
                             isRunning -> {
                                 OutlinedButton(onClick = { repository.pauseDriveTest() }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
                                     Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(5.dp))
-                                    Text("Pause")
+                                    Text(tr("common.pause"))
                                 }
                                 Button(onClick = { repository.finishDriveTestEarly() }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
                                     Icon(Icons.Rounded.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(5.dp))
-                                    Text("Finish")
+                                    Text(tr("drive_test.finish"))
                                 }
                             }
                             isPaused -> {
                                 Button(onClick = { scope.launch { repository.resumeDriveTest() } }, enabled = isEcuLive, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(5.dp))
-                                    Text("Resume")
+                                    Text(tr("common.resume"))
                                 }
                                 OutlinedButton(onClick = { repository.finishDriveTestEarly() }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
-                                    Text("Finish")
+                                    Text(tr("drive_test.finish"))
                                 }
                             }
                             isFinished -> Button(
@@ -224,7 +231,7 @@ fun DriveTestScreen(
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Analyze with AI Mechanic")
+                                Text(tr("drive_test.analyze_ai"))
                             }
                         }
                     }
@@ -236,7 +243,7 @@ fun DriveTestScreen(
                 }
             }
 
-            item { SectionLabel("Checklist") }
+            item { SectionLabel(tr("drive_test.checklist")) }
 
             items(state.steps, key = { it.stepIndex }) { step ->
                 val isCurrent = activeStep?.stepIndex == step.stepIndex && state.isInProgress
@@ -266,9 +273,13 @@ fun DriveTestScreen(
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(step.stepTitle, style = MaterialTheme.typography.titleSmall)
+                            Text(tr("drive_test.step_${step.stepIndex}_title"), style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = step.anomalyNotes ?: "Target ${step.targetDurationSeconds}s · Elapsed ${step.actualElapsedSeconds}s",
+                                text = step.anomalyNotes ?: tr(
+                                    "drive_test.step_timing",
+                                    "target" to step.targetDurationSeconds,
+                                    "elapsed" to step.actualElapsedSeconds
+                                ),
                                 style = TabularNumberStyle.copy(fontSize = 11.sp),
                                 color = if (step.anomalyDetected) sem.caution else MaterialTheme.colorScheme.onSurfaceVariant
                             )

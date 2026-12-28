@@ -1,6 +1,7 @@
 package com.pishkener.app.ui.theme
 
 import android.app.Activity
+import android.view.View
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -11,8 +12,12 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.pishkener.app.translation.LocalTranslator
+import com.pishkener.app.translation.TranslationBundle
+import com.pishkener.app.translation.TranslationManager
 
 @Immutable
 data class PishkenerSemanticColors(
@@ -89,10 +94,12 @@ private val LightColorScheme = lightColorScheme(
 @Composable
 fun PishkenerTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    translationBundle: TranslationBundle = TranslationManager.currentBundle.value,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
     val semantic = if (darkTheme) DarkSemantic else LightSemantic
+    val isRtl = translationBundle.language.isRtl
     val view = LocalView.current
 
     if (!view.isInEditMode) {
@@ -102,11 +109,17 @@ fun PishkenerTheme(
                 val insetsController = WindowCompat.getInsetsController(window, view)
                 insetsController.isAppearanceLightStatusBars = !darkTheme
                 insetsController.isAppearanceLightNavigationBars = !darkTheme
+                window.decorView.layoutDirection =
+                    if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             }
         }
     }
 
-    CompositionLocalProvider(LocalPishkenerColors provides semantic) {
+    CompositionLocalProvider(
+        LocalPishkenerColors provides semantic,
+        LocalTranslator provides translationBundle,
+        LocalLayoutDirection provides translationBundle.language.layoutDirection
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = PishkenerTypography,

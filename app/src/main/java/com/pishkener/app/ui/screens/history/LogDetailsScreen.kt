@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.sp
 import com.pishkener.app.core.export.ReportBuilder
 import com.pishkener.app.data.LogFullDetails
 import com.pishkener.app.data.PishkenerRepository
+import com.pishkener.app.translation.LtrContent
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.components.DiagnosticCard
 import com.pishkener.app.ui.components.ExportFormat
 import com.pishkener.app.ui.components.ExportResultHost
@@ -105,10 +107,10 @@ fun LogDetailsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = tr("common.back"))
             }
             Text(
-                text = details?.summary?.testTypeLabel ?: "Session Details",
+                text = details?.summary?.testTypeLabel ?: tr("log_details.default_title"),
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -121,7 +123,7 @@ fun LogDetailsScreen(
                 }) {
                     Icon(
                         if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy report",
+                        contentDescription = tr("log_details.copy_report"),
                         tint = if (copied) sem.live else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(19.dp)
                     )
@@ -132,7 +134,7 @@ fun LogDetailsScreen(
                         onBack()
                     }
                 }) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = sem.fault, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("common.delete"), tint = sem.fault, modifier = Modifier.size(19.dp))
                 }
             }
         }
@@ -148,7 +150,7 @@ fun LogDetailsScreen(
             }
         } else if (details == null) {
             DiagnosticCard(modifier = Modifier.padding(top = 16.dp)) {
-                Text("Log not found.", style = MaterialTheme.typography.bodyMedium)
+                Text(tr("log_details.not_found"), style = MaterialTheme.typography.bodyMedium)
             }
         } else {
             val d = details!!
@@ -181,7 +183,7 @@ fun LogDetailsScreen(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Analyze with AI")
+                        Text(tr("log_details.analyze_with_ai"))
                     }
                     OutlinedButton(
                         onClick = {
@@ -196,25 +198,29 @@ fun LogDetailsScreen(
                     ) {
                         Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("CSV")
+                        Text(tr("log_details.csv"))
                     }
                 }
 
                 if (points.size >= 2) {
-                    SectionLabel("Telemetry Trace")
+                    SectionLabel(tr("log_details.telemetry_trace"))
                     DiagnosticCard(padding = 12.dp) {
-                        Text("RPM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        SensorWaveformStrip(points.map { it.engineRpm }, 0f, (points.maxOfOrNull { it.engineRpm } ?: 6000f).coerceAtLeast(3000f), height = 44.dp)
+                        Text(tr("log_details.rpm"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LtrContent {
+                            SensorWaveformStrip(points.map { it.engineRpm }, 0f, (points.maxOfOrNull { it.engineRpm } ?: 6000f).coerceAtLeast(3000f), height = 44.dp)
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text("Speed (km/h)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        SensorWaveformStrip(points.map { it.speedKph }, 0f, (points.maxOfOrNull { it.speedKph } ?: 120f).coerceAtLeast(60f), height = 44.dp, lineColor = sem.live)
+                        Text(tr("log_details.speed_kph"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LtrContent {
+                            SensorWaveformStrip(points.map { it.speedKph }, 0f, (points.maxOfOrNull { it.speedKph } ?: 120f).coerceAtLeast(60f), height = 44.dp, lineColor = sem.live)
+                        }
                     }
                 }
 
-                SectionLabel("Trouble Codes (${d.dtcs.size})")
+                SectionLabel(tr("log_details.trouble_codes", "count" to d.dtcs.size))
                 if (d.dtcs.isEmpty()) {
                     DiagnosticCard(padding = 12.dp) {
-                        Text("No DTCs recorded in this session.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("log_details.no_dtcs"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
                     d.dtcs.forEach { dtc ->
@@ -230,20 +236,22 @@ fun LogDetailsScreen(
                 }
 
                 d.driveTest?.let { dt ->
-                    SectionLabel("Drive Test (${dt.overallScore}/100)")
+                    SectionLabel(tr("log_details.drive_test_section", "score" to dt.overallScore))
                     DiagnosticCard(padding = 12.dp) {
                         d.driveSteps.forEach { step ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("${step.stepIndex}. ${step.stepTitle}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Text("${step.stepIndex}. ${tr("drive_test.step_${step.stepIndex}_title")}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                                 Text(
-                                    text = when {
-                                        step.anomalyDetected -> "Anomaly"
-                                        step.stepPassed -> "Pass"
-                                        else -> "Incomplete"
-                                    },
+                                    text = tr(
+                                        when {
+                                            step.anomalyDetected -> "log_details.status_anomaly"
+                                            step.stepPassed -> "log_details.status_pass"
+                                            else -> "log_details.status_incomplete"
+                                        }
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = when {
                                         step.anomalyDetected -> sem.caution

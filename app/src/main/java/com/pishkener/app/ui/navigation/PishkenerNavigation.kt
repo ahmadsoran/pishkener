@@ -57,6 +57,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.pishkener.app.core.model.PollingFocus
 import com.pishkener.app.data.PishkenerRepository
+import com.pishkener.app.translation.tr
 import com.pishkener.app.ui.components.ForcedInitialCarProfileSetupScreen
 import com.pishkener.app.ui.screens.assistant.AssistantScreen
 import com.pishkener.app.ui.screens.dashboard.DashboardScreen
@@ -68,15 +69,15 @@ import com.pishkener.app.ui.screens.settings.SettingsScreen
 import kotlin.coroutines.cancellation.CancellationException
 
 enum class NavTab(
-    val label: String,
+    val labelKey: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    LIVE("Live", Icons.Rounded.Speed, Icons.Outlined.Speed),
-    SCAN("Scan", Icons.Rounded.Search, Icons.Outlined.Search),
-    AI("AI", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
-    DRIVE("Drive", Icons.Rounded.DirectionsCar, Icons.Outlined.DirectionsCar),
-    LOGS("Logs", Icons.Rounded.History, Icons.Outlined.History)
+    LIVE("nav.live", Icons.Rounded.Speed, Icons.Outlined.Speed),
+    SCAN("nav.scan", Icons.Rounded.Search, Icons.Outlined.Search),
+    AI("nav.ai", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
+    DRIVE("nav.drive", Icons.Rounded.DirectionsCar, Icons.Outlined.DirectionsCar),
+    LOGS("nav.logs", Icons.Rounded.History, Icons.Outlined.History)
 }
 
 object PishkenerRoutes {
@@ -202,6 +203,7 @@ private fun MainAppScreen(
                     ) {
                         NavTab.entries.forEach { tab ->
                             val selected = currentTab == tab
+                            val tabLabel = tr(tab.labelKey)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { onTabSelect(tab) },
@@ -209,13 +211,13 @@ private fun MainAppScreen(
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label,
+                                        contentDescription = tabLabel,
                                         modifier = Modifier.size(21.dp)
                                     )
                                 },
                                 label = {
                                     Text(
-                                        text = tab.label,
+                                        text = tabLabel,
                                         fontSize = 10.5.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                         maxLines = 1,
@@ -262,14 +264,20 @@ private fun MainAppScreen(
                         initialPrompt = pendingAiPrompt,
                         onInitialPromptConsumed = { pendingAiPrompt = null }
                     )
-                    NavTab.DRIVE -> DriveTestScreen(
-                        repository = repository,
-                        onNavigateToAiReport = { openAiWithPrompt("Analyze my latest 10-minute drive test results and highlight any anomalies or next steps.") }
-                    )
-                    NavTab.LOGS -> HistoryScreen(
-                        repository = repository,
-                        onNavigateToAiReport = { openAiWithPrompt("Analyze my most recent saved diagnostic log and recommend concrete next checks.") }
-                    )
+                    NavTab.DRIVE -> {
+                        val analyzeDrivePrompt = tr("nav.prompt_analyze_drive_test")
+                        DriveTestScreen(
+                            repository = repository,
+                            onNavigateToAiReport = { openAiWithPrompt(analyzeDrivePrompt) }
+                        )
+                    }
+                    NavTab.LOGS -> {
+                        val analyzeLogPrompt = tr("nav.prompt_analyze_latest_log")
+                        HistoryScreen(
+                            repository = repository,
+                            onNavigateToAiReport = { openAiWithPrompt(analyzeLogPrompt) }
+                        )
+                    }
                 }
             }
         }
