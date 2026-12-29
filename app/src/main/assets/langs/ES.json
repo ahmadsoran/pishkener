@@ -108,6 +108,8 @@
     "scanning": "Escaneando...",
     "no_dtcs_title": "No se encontraron códigos de falla",
     "no_dtcs_subtitle": "Mode 03, 07 y 0A no devolvieron fallas.",
+    "scan_failed_title": "El escaneo DTC no pudo conectar con la ECU",
+    "scan_failed_fallback": "Verifica que el encendido esté en ON/RUN y que el adaptador OBD-II esté bien conectado.",
     "ask_ai": "Preguntar a la IA",
     "ask_ai_dtc_prompt": "Diagnostica el código de falla {{code}} ({{title}}) en mi vehículo. Enumera las causas probables y las pruebas paso a paso.",
     "clear_dialog_title": "¿Borrar códigos de falla?",

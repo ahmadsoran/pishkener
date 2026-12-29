@@ -296,9 +296,22 @@ class BleUartTransport(
                 return@withContext Result.failure(IllegalStateException("BLE write failed"))
             }
 
+            val trimmedCmd = rawCommand.trim().uppercase()
+            val effectiveTimeout = when {
+                trimmedCmd == "ATZ" -> maxOf(timeoutMs, 3_500L)
+                trimmedCmd.startsWith("ATSI") -> maxOf(timeoutMs, 8_000L)
+                trimmedCmd.startsWith("AT") -> maxOf(timeoutMs, 1_500L)
+                trimmedCmd == "03" || trimmedCmd == "04" || trimmedCmd == "07" || trimmedCmd == "0A" ->
+                    maxOf(timeoutMs, 8_000L)
+                trimmedCmd.startsWith("09") || trimmedCmd.startsWith("02") -> maxOf(timeoutMs, 6_000L)
+                trimmedCmd.startsWith("01") || trimmedCmd.startsWith("22") -> maxOf(timeoutMs, 2_000L)
+                else -> timeoutMs.coerceAtLeast(1_500L)
+            }
+
             val sb = StringBuilder(64)
-            var deadlineMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(300L)
+            var deadlineMs = System.currentTimeMillis() + effectiveTimeout
             var extended = false
+            var busInitExtended = false
 
             while (System.currentTimeMillis() < deadlineMs && bluetoothGatt != null) {
                 val remain = (deadlineMs - System.currentTimeMillis()).coerceIn(10L, 120L)
@@ -308,7 +321,11 @@ class BleUartTransport(
                     if (chunk.indexOf('>') >= 0) break
                     if (!extended && sb.contains("SEARCHING", ignoreCase = true)) {
                         extended = true
-                        deadlineMs = maxOf(deadlineMs, System.currentTimeMillis() + 10_000L)
+                        deadlineMs = maxOf(deadlineMs, System.currentTimeMillis() + 12_000L)
+                    }
+                    if (!busInitExtended && sb.contains("BUS INIT", ignoreCase = true)) {
+                        busInitExtended = true
+                        deadlineMs = maxOf(deadlineMs, System.currentTimeMillis() + 8_000L)
                     }
                 }
             }

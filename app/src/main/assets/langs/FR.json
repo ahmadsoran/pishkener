@@ -108,6 +108,8 @@
     "scanning": "Scan en cours...",
     "no_dtcs_title": "Aucun code défaut détecté",
     "no_dtcs_subtitle": "Mode 03, 07 et 0A : aucune erreur détectée.",
+    "scan_failed_title": "L'analyse DTC n'a pas atteint le calculateur",
+    "scan_failed_fallback": "Vérifiez que le contact est mis (ON/RUN) et que l'adaptateur OBD-II est bien branché.",
     "ask_ai": "Demander à l'IA",
     "ask_ai_dtc_prompt": "Diagnostique le code défaut {{code}} ({{title}}) sur mon véhicule. Liste les causes probables et les tests étape par étape.",
     "clear_dialog_title": "Effacer les codes défaut ?",

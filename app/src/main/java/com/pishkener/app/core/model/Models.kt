@@ -53,9 +53,9 @@ enum class PollingProfile(
     val liveTimeoutMs: Long,
     val allowMultiPid: Boolean
 ) {
-    REALTIME("polling_profile.realtime_label", "polling_profile.realtime_subtitle", "Realtime", "Lowest latency · CAN multi-PID", 0L, 650L, true),
-    BALANCED("polling_profile.balanced_label", "polling_profile.balanced_subtitle", "Balanced", "Smooth refresh · lower bus load", 25L, 900L, true),
-    COMPATIBILITY("polling_profile.compatibility_label", "polling_profile.compatibility_subtitle", "Compat", "Single-PID for clone adapters", 60L, 1400L, false)
+    REALTIME("polling_profile.realtime_label", "polling_profile.realtime_subtitle", "Realtime", "Lowest latency · CAN multi-PID", 0L, 2_000L, true),
+    BALANCED("polling_profile.balanced_label", "polling_profile.balanced_subtitle", "Balanced", "Smooth refresh · lower bus load", 25L, 2_500L, true),
+    COMPATIBILITY("polling_profile.compatibility_label", "polling_profile.compatibility_subtitle", "Compat", "Single-PID for clone adapters", 60L, 3_500L, false)
 }
 
 enum class PollingFocus {
