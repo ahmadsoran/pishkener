@@ -108,6 +108,8 @@
     "scanning": "Scanne...",
     "no_dtcs_title": "Keine Fehlercodes gefunden",
     "no_dtcs_subtitle": "Mode 03, 07 und 0A ergaben keine Einträge.",
+    "scan_failed_title": "DTC-Scan konnte das Steuergerät nicht erreichen",
+    "scan_failed_fallback": "Prüfe, ob die Zündung auf ON/RUN steht und der OBD-II-Adapter richtig sitzt.",
     "ask_ai": "KI fragen",
     "ask_ai_dtc_prompt": "Diagnostiziere den Fehlercode {{code}} ({{title}}) an meinem Fahrzeug. Liste wahrscheinliche Ursachen und schrittweise Prüfungen auf.",
     "clear_dialog_title": "Fehlercodes löschen?",

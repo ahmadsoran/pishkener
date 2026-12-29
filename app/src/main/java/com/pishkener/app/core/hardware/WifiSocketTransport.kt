@@ -56,7 +56,7 @@ class WifiSocketTransport(
             pendingSocket = s
             s.tcpNoDelay = true // Disable Nagle's algorithm to eliminate 40-200ms stalls per PID
             s.connect(InetSocketAddress(host, port), 4_000)
-            s.soTimeout = 1_500
+            s.soTimeout = 3_000
 
             pendingSocket = null
             socket = s

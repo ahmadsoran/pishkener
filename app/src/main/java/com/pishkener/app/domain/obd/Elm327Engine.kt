@@ -18,6 +18,12 @@ class Elm327Engine(
 ) {
     private val busMutex = Mutex()
 
+    companion object {
+        private val SEARCHING_REGEX = Regex("SEARCHING\\.*", RegexOption.IGNORE_CASE)
+        private val BUS_INIT_OK_REGEX = Regex("BUS\\s*INIT\\s*:\\s*[.\\s]*OK", RegexOption.IGNORE_CASE)
+        private val FRAME_INDEX_REGEX = Regex("\\b[0-9A-F]:\\s*", RegexOption.IGNORE_CASE)
+    }
+
     @Volatile
     var detectedAdapterVersion: String = "Unknown"
         private set
@@ -57,9 +63,17 @@ class Elm327Engine(
             else -> "Standard"
         }
 
+    fun disableCountSuffix() {
+        supportsCountSuffix = false
+    }
+
+    fun disableMultiPid() {
+        supportsMultiPid = false
+    }
+
     /**
-     * Initializes adapter + protocol lock and populates [ObdConnectionHealth] in a single pass
-     * (no duplicate ATI/ATRV/ATDP/0100 round-trips after handshake).
+     * Initializes adapter + protocol lock and populates [ObdConnectionHealth] in a single pass.
+     * Uses safe ELM327 timeouts while keeping fast turnaround on healthy adapters (reader exits on '>').
      */
     suspend fun initializeAdapter(
         targetProtocol: ObdProtocol = ObdProtocol.AUTO,
@@ -78,8 +92,8 @@ class Elm327Engine(
             )
         )
 
-        // 1. Handshake with adapter (try fast ATI before slow ATZ reset)
-        val adapterOk = handshakeAdapter()
+        // 1. Handshake with adapter (try fast ATI first; fall back to ATZ if needed)
+        val (adapterOk, usedReset) = handshakeAdapter()
         if (!adapterOk) {
             steps.add(
                 ConnectionStepResult(
@@ -100,10 +114,8 @@ class Elm327Engine(
             )
         )
 
-        // 2. Base speed/formatting flags (non-fatal if a clone rejects one)
-        for (at in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATAL")) {
-            sendCommandRaw(at, 650L)
-        }
+        // 2. Base formatting flags (non-fatal if a clone rejects one)
+        applyBaseElmFlags()
 
         // 3. Battery voltage
         val voltage = readBatteryVoltage()
@@ -139,7 +151,20 @@ class Elm327Engine(
             }
         }
 
-        val dpn = sendCommandRaw("ATDPN", 700L).getOrNull().orEmpty().replace("A", "").trim()
+        // If ATI skipped ATZ and ECU didn't reply, clear any stale adapter state with ATZ and retry once.
+        if (!ecuResponding && !usedReset) {
+            val zResp = sendCommandRaw("ATZ", 3_500L).getOrNull().orEmpty()
+            if (zResp.isNotBlank() && !isErrorResponse(zResp)) {
+                detectedAdapterVersion = zResp.lines().firstOrNull { it.isNotBlank() }?.trim() ?: detectedAdapterVersion
+                delay(300)
+                applyBaseElmFlags()
+                applyProtocol(targetProtocol, customHeader)
+                ecuLockResp = sendCommandRaw("0100", ecuProbeTimeoutMs(targetProtocol)).getOrNull().orEmpty()
+                ecuResponding = isPositiveEcuResponse(ecuLockResp)
+            }
+        }
+
+        val dpn = sendCommandRaw("ATDPN", 1_500L).getOrNull().orEmpty().replace("A", "").trim()
         val protoDesc = readProtocolDescription()
         detectedProtocolName = protoDesc
         isCanBus = dpn in setOf("6", "7", "8", "9") || protoDesc.contains("CAN", ignoreCase = true)
@@ -166,39 +191,27 @@ class Elm327Engine(
                 pollModeLabel = "Standby",
                 supportedPidCount = 0,
                 diagnosticSteps = steps,
-                lastError = "Adapter linked, waiting for ECU (turn ignition ON)"
+                lastError = "Adapter linked, waiting for ECU (${ecuLockResp.ifBlank { "turn ignition ON" }})"
             )
             return@withContext Result.success(partialHealth)
         }
 
-        // 5. Tune adaptive timing & probe supported PIDs + CAN fast features
+        // 5. Tune adaptive timing conservatively (safe across genuine ELM327 and clones)
         if (isCanBus) {
-            sendCommandRaw("ATAT2", 500L)
-            sendCommandRaw("ATST14", 500L)
+            sendCommandRaw("ATAT1", 1_500L)
+            sendCommandRaw("ATST19", 1_500L)
         } else {
-            sendCommandRaw("ATAT1", 500L)
-            sendCommandRaw("ATST28", 500L)
+            sendCommandRaw("ATAT1", 1_500L)
+            sendCommandRaw("ATST32", 1_500L)
         }
 
-        val discovered = mutableSetOf<String>()
-        discovered.addAll(parseSupportedPidsBitmask(ecuLockResp, 0x00))
-        if ("20" in discovered) {
-            val r20 = sendCommandRaw("0120", 900L).getOrNull().orEmpty()
-            if (isPositiveEcuResponse(r20)) discovered.addAll(parseSupportedPidsBitmask(r20, 0x20))
-        }
-        if ("40" in discovered) {
-            val r40 = sendCommandRaw("0140", 900L).getOrNull().orEmpty()
-            if (isPositiveEcuResponse(r40)) discovered.addAll(parseSupportedPidsBitmask(r40, 0x40))
-        }
-        supportedPids = discovered
-
-        probeFastPollingCapabilities()
+        discoverCapabilities(ecuLockResp)
 
         steps.add(
             ConnectionStepResult(
-                title = "ECU Lock & Fast Poll",
+                title = "ECU Lock & Poll Mode",
                 status = StepStatus.PASSED,
-                details = "${discovered.size} PIDs supported · Mode: $activePollModeLabel"
+                details = "${supportedPids.size} PIDs supported · Mode: $activePollModeLabel"
             )
         )
 
@@ -211,45 +224,96 @@ class Elm327Engine(
                 isEcuResponding = true,
                 roundTripTimeMs = lastCommandRttMs,
                 pollModeLabel = activePollModeLabel,
-                supportedPidCount = discovered.size,
+                supportedPidCount = supportedPids.size,
                 diagnosticSteps = steps,
                 lastError = null
             )
         )
     }
 
-    private suspend fun handshakeAdapter(): Boolean {
-        val ati = sendCommandRaw("ATI", 1_000L).getOrNull().orEmpty()
+    private suspend fun applyBaseElmFlags() {
+        for (at in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATAL", "ATAT1", "ATST32")) {
+            sendCommandRaw(at, 1_500L)
+        }
+    }
+
+    private suspend fun discoverCapabilities(pid0100Response: String) {
+        val discovered = mutableSetOf<String>()
+        discovered.addAll(parseSupportedPidsBitmask(pid0100Response, 0x00))
+        if ("20" in discovered) {
+            val r20 = sendCommandRaw("0120", 2_500L).getOrNull().orEmpty()
+            if (isPositiveEcuResponse(r20)) discovered.addAll(parseSupportedPidsBitmask(r20, 0x20))
+        }
+        if ("40" in discovered) {
+            val r40 = sendCommandRaw("0140", 2_500L).getOrNull().orEmpty()
+            if (isPositiveEcuResponse(r40)) discovered.addAll(parseSupportedPidsBitmask(r40, 0x40))
+        }
+        supportedPids = discovered
+        probeFastPollingCapabilities()
+    }
+
+    /**
+     * Re-attempts PID 0100 after ignition turns ON and refreshes protocol + supported PIDs.
+     * Returns true when the ECU responds positively.
+     */
+    suspend fun probeAndActivateEcu(): Boolean = withContext(Dispatchers.IO) {
+        if (!transport.isConnected) return@withContext false
+        val resp = sendCommandRaw("0100", ecuProbeTimeoutMs(currentProtocol)).getOrNull().orEmpty()
+        if (!isPositiveEcuResponse(resp)) return@withContext false
+
+        val dpn = sendCommandRaw("ATDPN", 1_500L).getOrNull().orEmpty().replace("A", "").trim()
+        val protoDesc = readProtocolDescription()
+        detectedProtocolName = protoDesc
+        isCanBus = dpn in setOf("6", "7", "8", "9") || protoDesc.contains("CAN", ignoreCase = true)
+
+        if (isCanBus) {
+            sendCommandRaw("ATAT1", 1_500L)
+            sendCommandRaw("ATST19", 1_500L)
+        } else {
+            sendCommandRaw("ATAT1", 1_500L)
+            sendCommandRaw("ATST32", 1_500L)
+        }
+        discoverCapabilities(resp)
+        true
+    }
+
+    private suspend fun handshakeAdapter(): Pair<Boolean, Boolean> {
+        val ati = sendCommandRaw("ATI", 2_000L).getOrNull().orEmpty()
         if (ati.isNotBlank() && !isErrorResponse(ati) && ati != "?") {
             detectedAdapterVersion = ati.lines().firstOrNull { it.isNotBlank() }?.trim() ?: "ELM327"
-            return true
+            return true to false
         }
-        val atz = sendCommandRaw("ATZ", 2_500L).getOrNull().orEmpty()
+        val atz = sendCommandRaw("ATZ", 3_500L).getOrNull().orEmpty()
         if (atz.isNotBlank() && !isErrorResponse(atz)) {
             detectedAdapterVersion = atz.lines().firstOrNull { it.isNotBlank() }?.trim() ?: "ELM327"
-            delay(180)
-            return true
+            delay(300)
+            return true to true
         }
-        // Some cheap BLE/USB adapters return empty on first command after wake; retry ATI once.
-        val retry = sendCommandRaw("ATI", 1_200L).getOrNull().orEmpty()
+        // Some BLE/USB adapters return empty on first command after wake; retry ATI once.
+        val retry = sendCommandRaw("ATI", 2_000L).getOrNull().orEmpty()
         if (retry.isNotBlank() && !isErrorResponse(retry) && retry != "?") {
             detectedAdapterVersion = retry.lines().firstOrNull { it.isNotBlank() }?.trim() ?: "ELM327"
-            return true
+            return true to false
         }
-        return false
+        return false to true
     }
 
     private suspend fun probeFastPollingCapabilities() {
-        // Test ELM327 1-reply count suffix ("010C1")
-        val suffixTest = sendCommandRaw("010C1", 650L).getOrNull().orEmpty()
-        supportsCountSuffix = !isErrorResponse(suffixTest) &&
-            !suffixTest.contains("?") &&
-            extractPidPayloadBytes(suffixTest, "01", "0C").size >= 2
+        // Test ELM327 1-reply count suffix ("010C1") only when RPM is supported or mask unknown.
+        if (supportedPids.isEmpty() || "0C" in supportedPids) {
+            val suffixTest = sendCommandRaw("010C1", 2_000L).getOrNull().orEmpty()
+            val suffixBytes = extractPidPayloadBytes(suffixTest, "01", "0C")
+            supportsCountSuffix = !isErrorResponse(suffixTest) &&
+                !suffixTest.contains("?") &&
+                suffixBytes.size >= 2
+        } else {
+            supportsCountSuffix = false
+        }
 
         // Test CAN multi-PID batching ("010C0D1" or "010C0D")
         if (isCanBus) {
             val probeCmd = if (supportsCountSuffix) "010C0D1" else "010C0D"
-            val multiTest = sendCommandRaw(probeCmd, 800L).getOrNull().orEmpty()
+            val multiTest = sendCommandRaw(probeCmd, 2_500L).getOrNull().orEmpty()
             val parsed = parseMultiPidPayload(multiTest, listOf(StandardPids.RPM, StandardPids.SPEED))
             supportsMultiPid = parsed.containsKey(StandardPids.RPM.pid) && parsed.containsKey(StandardPids.SPEED.pid)
         } else {
@@ -259,31 +323,26 @@ class Elm327Engine(
 
     private suspend fun applyProtocol(protocol: ObdProtocol, customHeader: String?) {
         currentProtocol = protocol
-        if (protocol == ObdProtocol.AUTO || protocol.name.contains("CAN")) {
-            sendCommandRaw("ATAT2", 600L)
-            sendCommandRaw("ATST19", 600L)
-        } else {
-            sendCommandRaw("ATAT1", 600L)
-            sendCommandRaw("ATST32", 600L)
-        }
+        sendCommandRaw("ATAT1", 1_500L)
+        sendCommandRaw("ATST32", 1_500L)
 
         for (initCmd in protocol.defaultInitCommands) {
-            sendCommandRaw(initCmd, 1_200L)
+            sendCommandRaw(initCmd, 2_500L)
         }
 
         if (protocol == ObdProtocol.ISO_9141_2 || protocol == ObdProtocol.ISO_14230_4_KWP_5BAUD) {
-            sendCommandRaw("ATSI", 5_500L)
+            sendCommandRaw("ATSI", 8_000L)
         }
 
         if (!customHeader.isNullOrBlank() && !customHeader.equals("AUTO", ignoreCase = true)) {
-            sendCommandRaw("ATSH $customHeader", 800L)
+            sendCommandRaw("ATSH $customHeader", 2_000L)
         }
     }
 
     private fun ecuProbeTimeoutMs(protocol: ObdProtocol): Long = when (protocol) {
-        ObdProtocol.AUTO -> 5_000L
-        ObdProtocol.ISO_9141_2, ObdProtocol.ISO_14230_4_KWP_5BAUD -> 7_000L
-        else -> 3_500L
+        ObdProtocol.AUTO -> 12_000L
+        ObdProtocol.ISO_9141_2, ObdProtocol.ISO_14230_4_KWP_5BAUD -> 15_000L
+        else -> 8_000L
     }
 
     fun buildSinglePidCommand(pidDef: PidDefinition, useCountSuffix: Boolean = supportsCountSuffix): String {
@@ -346,14 +405,73 @@ class Elm327Engine(
         return out
     }
 
+    /**
+     * Parses SAE J1979 Mode 03 (0x43), Mode 07 (0x47), or Mode 0A (0x4A) DTC responses.
+     * Supports ISO 9141-2/KWP2000 (no count byte), CAN single-frame (count byte),
+     * CAN multi-frame ("00A 0: 43 04 ... 1: ..."), echoed command prefixes, and BUS INIT: OK.
+     */
+    fun parseDtcCodes(
+        cleaned: String,
+        expectedResponseModeByte: Int,
+        isCanHint: Boolean = isCanBus
+    ): List<String> {
+        if (cleaned.isBlank() || isErrorResponse(cleaned) || cleaned.contains("?")) return emptyList()
+        val normalized = cleanResponse(cleaned).replace(FRAME_INDEX_REGEX, " ")
+        val bytes = parseHexBytes(normalized)
+        if (bytes.size < 2) return emptyList()
+
+        val modeIdx = bytes.indexOf(expectedResponseModeByte)
+        if (modeIdx < 0) return emptyList()
+
+        var payload = bytes.drop(modeIdx + 1)
+        if (payload.isEmpty()) return emptyList()
+
+        // CAN always includes a 1-byte DTC count after 43/47/4A.
+        // Non-CAN (ISO 9141-2 / KWP2000) omits the count byte unless reply is a single 00 byte or odd-length non-checksum frame.
+        val hasCountByte = isCanHint || payload.size == 1 || (payload.size % 2 == 1 && payload.size != 7)
+        if (hasCountByte) {
+            val declaredCount = payload[0]
+            payload = payload.drop(1)
+            if (declaredCount == 0 && payload.all { it == 0 }) return emptyList()
+        }
+
+        val codes = linkedSetOf<String>()
+        for (i in 0 until payload.size - 1 step 2) {
+            val b1 = payload[i]
+            val b2 = payload[i + 1]
+            if (b1 == 0 && b2 == 0) continue
+
+            val prefix = when ((b1 and 0xC0) shr 6) {
+                0 -> "P"
+                1 -> "C"
+                2 -> "B"
+                3 -> "U"
+                else -> "P"
+            }
+            codes.add(String.format(Locale.US, "%s%02X%02X", prefix, (b1 and 0x3F), b2))
+        }
+        return codes.toList()
+    }
+
+    /** Returns true when a Mode 03/07/0A reply confirms the ECU answered (even if 0 DTCs / NO DATA). */
+    fun isValidDtcReply(cleaned: String, expectedResponseModeByte: Int): Boolean {
+        val norm = cleanResponse(cleaned)
+        if (norm.isBlank()) return false
+        if (norm.contains("NO DATA")) return true
+        if (isErrorResponse(norm) || norm.contains("?")) return false
+        val bytes = parseHexBytes(norm.replace(FRAME_INDEX_REGEX, " "))
+        return bytes.contains(expectedResponseModeByte)
+    }
+
     fun isPositiveEcuResponse(cleaned: String): Boolean {
-        if (cleaned.isBlank() || isErrorResponse(cleaned) || cleaned == "?") return false
-        if (cleaned.contains("41 00") || cleaned.contains("4100")) return true
-        val bytes = parseHexBytes(cleaned)
+        val norm = cleanResponse(cleaned)
+        if (norm.isBlank() || isErrorResponse(norm) || norm == "?") return false
+        if (norm.contains("41 00") || norm.contains("4100")) return true
+        val bytes = parseHexBytes(norm)
         return bytes.size >= 2 && (bytes[0] == 0x41 || bytes[0] == 0x49)
     }
 
-    suspend fun sendCommandRaw(command: String, timeoutMs: Long = 1_500L): Result<String> =
+    suspend fun sendCommandRaw(command: String, timeoutMs: Long = 2_000L): Result<String> =
         busMutex.withLock {
             val t0 = System.nanoTime()
             val result = transport.sendCommand(command, timeoutMs)
@@ -366,21 +484,28 @@ class Elm327Engine(
             .replace("\r", " ")
             .replace("\n", " ")
             .replace(">", "")
-            .replace("SEARCHING...", "", ignoreCase = true)
+            .replace(SEARCHING_REGEX, "")
             .replace("SEARCHING…", "", ignoreCase = true)
+            .replace(BUS_INIT_OK_REGEX, "")
             .replace("STOPPED", "")
             .trim()
             .uppercase(Locale.US)
     }
 
     fun isErrorResponse(cleaned: String): Boolean {
-        return cleaned.contains("NO DATA") ||
-            cleaned.contains("UNABLE TO CONNECT") ||
-            cleaned.contains("BUS BUSY") ||
-            cleaned.contains("BUS INIT") ||
-            cleaned.contains("CAN ERROR") ||
-            cleaned.contains("FB ERROR") ||
-            (cleaned.contains("ERROR") && !cleaned.contains("41"))
+        val withoutBusInitOk = cleaned.uppercase(Locale.US).replace(BUS_INIT_OK_REGEX, "")
+        return withoutBusInitOk.contains("NO DATA") ||
+            withoutBusInitOk.contains("UNABLE TO CONNECT") ||
+            withoutBusInitOk.contains("BUS BUSY") ||
+            withoutBusInitOk.contains("BUS ERROR") ||
+            withoutBusInitOk.contains("BUS INIT") ||
+            withoutBusInitOk.contains("CAN ERROR") ||
+            withoutBusInitOk.contains("FB ERROR") ||
+            (withoutBusInitOk.contains("ERROR") &&
+                !withoutBusInitOk.contains("41") &&
+                !withoutBusInitOk.contains("43") &&
+                !withoutBusInitOk.contains("47") &&
+                !withoutBusInitOk.contains("4A"))
     }
 
     fun parseHexBytes(cleaned: String): List<Int> {
@@ -401,8 +526,9 @@ class Elm327Engine(
 
     /** Strip mode/PID prefix (41 0C …) so equations use A,B,… like Torque. */
     fun extractPidPayloadBytes(cleaned: String, mode: String, pid: String): List<Int> {
-        if (isErrorResponse(cleaned) || cleaned.contains("?")) return emptyList()
-        val bytes = parseHexBytes(cleaned)
+        val norm = cleanResponse(cleaned)
+        if (isErrorResponse(norm) || norm.contains("?")) return emptyList()
+        val bytes = parseHexBytes(norm)
         if (bytes.isEmpty()) return emptyList()
         val modeByte = mode.toIntOrNull(16)?.plus(0x40) ?: return bytes
         val pidByte = pid.toIntOrNull(16) ?: return emptyList()
@@ -424,7 +550,7 @@ class Elm327Engine(
 
     suspend fun readBatteryVoltage(): String {
         return try {
-            val resp = sendCommandRaw("ATRV", 900L).getOrNull().orEmpty()
+            val resp = sendCommandRaw("ATRV", 2_000L).getOrNull().orEmpty()
             val v = parseAdapterVoltageVolts(resp)
             when {
                 v != null -> String.format(Locale.US, "%.1fV", v)
@@ -437,7 +563,7 @@ class Elm327Engine(
 
     suspend fun readAdapterInfo(): String {
         return try {
-            val resp = sendCommandRaw("ATI", 1_000L).getOrNull().orEmpty()
+            val resp = sendCommandRaw("ATI", 2_000L).getOrNull().orEmpty()
             if (resp.isNotBlank() && !isErrorResponse(resp) && resp != "?") resp else detectedAdapterVersion
         } catch (_: Exception) {
             detectedAdapterVersion
@@ -446,7 +572,7 @@ class Elm327Engine(
 
     suspend fun readProtocolDescription(): String {
         return try {
-            val resp = sendCommandRaw("ATDP", 900L).getOrNull().orEmpty()
+            val resp = sendCommandRaw("ATDP", 2_000L).getOrNull().orEmpty()
             if (resp.isNotBlank() && !isErrorResponse(resp) && resp != "?") resp else currentProtocol.description
         } catch (_: Exception) {
             currentProtocol.description
@@ -480,7 +606,7 @@ class Elm327Engine(
             )
         )
 
-        val ati = sendCommandRaw("ATI", 1_200L).getOrNull().orEmpty()
+        val ati = sendCommandRaw("ATI", 2_500L).getOrNull().orEmpty()
         val rttMs = lastCommandRttMs
         val version = if (ati.isNotBlank() && !isErrorResponse(ati) && ati != "?") {
             ati.lines().firstOrNull { it.isNotBlank() } ?: detectedAdapterVersion
@@ -516,15 +642,14 @@ class Elm327Engine(
 
         val protoName = readProtocolDescription()
         detectedProtocolName = protoName
-        val ecuTest = sendCommandRaw("0100", 3_500L).getOrNull().orEmpty()
+        val ecuTest = sendCommandRaw("0100", 12_000L).getOrNull().orEmpty()
         val isEcuOk = isPositiveEcuResponse(ecuTest)
-        if (isEcuOk && supportedPids.isEmpty()) {
-            val discovered = parseSupportedPidsBitmask(ecuTest, 0x00).toMutableSet()
-            if ("20" in discovered) {
-                sendCommandRaw("0120", 900L).getOrNull()?.let { discovered.addAll(parseSupportedPidsBitmask(it, 0x20)) }
+        if (isEcuOk) {
+            val dpn = sendCommandRaw("ATDPN", 1_500L).getOrNull().orEmpty().replace("A", "").trim()
+            isCanBus = dpn in setOf("6", "7", "8", "9") || protoName.contains("CAN", ignoreCase = true)
+            if (supportedPids.isEmpty()) {
+                discoverCapabilities(ecuTest)
             }
-            supportedPids = discovered
-            probeFastPollingCapabilities()
         }
 
         steps.add(
@@ -546,7 +671,7 @@ class Elm327Engine(
             pollModeLabel = if (isEcuOk) activePollModeLabel else "Standby",
             supportedPidCount = supportedPids.size,
             diagnosticSteps = steps,
-            lastError = if (!isEcuOk) "ECU silent — turn ignition ON/RUN" else null
+            lastError = if (!isEcuOk) "ECU silent (${ecuTest.ifBlank { "timeout" }}) — turn ignition ON/RUN" else null
         )
     }
 }

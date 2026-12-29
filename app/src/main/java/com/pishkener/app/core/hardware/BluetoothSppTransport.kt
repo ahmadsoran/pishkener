@@ -15,11 +15,13 @@ import com.pishkener.app.core.model.ObdConnectionState
 import com.pishkener.app.core.model.TransportType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -175,11 +177,25 @@ class BluetoothSppTransport(
             var candidate: BluetoothSocket? = null
             try {
                 candidate = factory()
-                pendingSocket = candidate
-                withTimeout(CONNECT_TIMEOUT_MS) {
-                    candidate.connect()
+                val sock = candidate
+                pendingSocket = sock
+                var timedOut = false
+                coroutineScope {
+                    val watchdog = launch {
+                        delay(CONNECT_TIMEOUT_MS)
+                        timedOut = true
+                        runCatching { sock.close() }
+                    }
+                    try {
+                        sock.connect()
+                    } finally {
+                        watchdog.cancel()
+                    }
                 }
-                return candidate
+                if (timedOut || !sock.isConnected) {
+                    throw IOException("Bluetooth connection timeout")
+                }
+                return sock
             } catch (ce: CancellationException) {
                 runCatching { candidate?.close() }
                 throw ce

@@ -108,6 +108,8 @@
     "scanning": "Scanning...",
     "no_dtcs_title": "No trouble codes found",
     "no_dtcs_subtitle": "Mode 03, 07, and 0A returned clean.",
+    "scan_failed_title": "DTC scan did not reach ECU",
+    "scan_failed_fallback": "Verify ignition is ON/RUN and the OBD-II adapter is seated.",
     "ask_ai": "Ask AI",
     "ask_ai_dtc_prompt": "Diagnose fault code {{code}} ({{title}}) on my vehicle. List likely causes and step-by-step tests.",
     "clear_dialog_title": "Clear trouble codes?",

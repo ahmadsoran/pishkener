@@ -130,8 +130,11 @@ class PishkenerRepository(private val context: Context) {
     private var transportStateJob: Job? = null
     private var connectJob: Job? = null
     private var reconnectJob: Job? = null
+    private var ecuWakeJob: Job? = null
     @Volatile
     private var userWantsConnected = false
+    @Volatile
+    private var pausePollingForExclusiveOp = false
 
     private val _connectionHealth = MutableStateFlow(ObdConnectionHealth())
     val connectionHealth: StateFlow<ObdConnectionHealth> = _connectionHealth.asStateFlow()
@@ -469,6 +472,7 @@ class PishkenerRepository(private val context: Context) {
         userWantsConnected = false
         reconnectJob?.cancel()
         connectJob?.cancel()
+        ecuWakeJob?.cancel()
         scope.launch {
             connectionMutex.withLock {
                 stopPolling()
@@ -490,6 +494,7 @@ class PishkenerRepository(private val context: Context) {
         userWantsConnected = false
         reconnectJob?.cancel()
         connectJob?.cancel()
+        ecuWakeJob?.cancel()
         connectJob = null
         scope.launch {
             stopPolling()
@@ -591,16 +596,50 @@ class PishkenerRepository(private val context: Context) {
 
             PishkenerObdService.startService(context)
             if (health.isEcuResponding) {
+                ecuWakeJob?.cancel()
                 startPolling()
                 Result.success(Unit)
             } else {
+                scheduleEcuWakeProbe()
                 Result.failure(IllegalStateException(health.lastError ?: "Adapter linked — turn ignition ON to reach ECU"))
             }
         } catch (ce: CancellationException) {
+            ecuWakeJob?.cancel()
             currentTransport.disconnect()
             _connectionHealth.value = ObdConnectionHealth()
             _connectionState.value = ObdConnectionState.Disconnected
             throw ce
+        }
+    }
+
+    private fun scheduleEcuWakeProbe() {
+        ecuWakeJob?.cancel()
+        ecuWakeJob = scope.launch(pollDispatcher) {
+            while (isActive && currentTransport.isConnected && userWantsConnected && !_connectionHealth.value.isEcuResponding) {
+                delay(5_000L)
+                if (!isActive || !currentTransport.isConnected || pausePollingForExclusiveOp) continue
+                val woke = elmEngine.probeAndActivateEcu()
+                if (woke) {
+                    val adapterLabel = elmEngine.detectedAdapterVersion.ifBlank { currentTransport.transportType.name }
+                    _connectionHealth.value = _connectionHealth.value.copy(
+                        isSocketConnected = true,
+                        isEcuResponding = true,
+                        protocolName = elmEngine.detectedProtocolName,
+                        pollModeLabel = elmEngine.activePollModeLabel,
+                        supportedPidCount = elmEngine.supportedPids.size,
+                        lastError = null
+                    )
+                    _connectionState.value = ObdConnectionState.Connected(
+                        transport = currentTransport.transportType,
+                        adapterName = adapterLabel,
+                        protocolName = elmEngine.detectedProtocolName,
+                        isEcuResponding = true
+                    )
+                    if (_activeSession.value == null) startNewSession()
+                    startPolling()
+                    return@launch
+                }
+            }
         }
     }
 
@@ -629,6 +668,7 @@ class PishkenerRepository(private val context: Context) {
         userWantsConnected = false
         reconnectJob?.cancel()
         connectJob?.cancel()
+        ecuWakeJob?.cancel()
         driveTestMachine.pauseTest("OBD adapter disconnected")
         connectionMutex.withLock {
             stopPolling()
@@ -706,6 +746,7 @@ class PishkenerRepository(private val context: Context) {
             var rttCount = 0
             var droppedFrames = 0
             var multiPidFailures = 0
+            var countSuffixFailures = 0
 
             val fastBase = filterSupported(StandardPids.FAST_POLL_PIDS)
             val medBase = filterSupported(StandardPids.MEDIUM_POLL_PIDS)
@@ -715,6 +756,10 @@ class PishkenerRepository(private val context: Context) {
             var lastTelemetryEmitMs = 0L
 
             while (isActive && currentTransport.isConnected) {
+                if (pausePollingForExclusiveOp) {
+                    delay(60L)
+                    continue
+                }
                 val profile = preferences.pollingProfile.value
                 val timeoutMs = profile.liveTimeoutMs
                 val allowMultiPid = profile.allowMultiPid && elmEngine.supportsMultiPid && multiPidFailures < 3
@@ -751,12 +796,14 @@ class PishkenerRepository(private val context: Context) {
                         _liveSensors.value = currentSnapshot.toMap()
                     } else {
                         multiPidFailures++
+                        if (multiPidFailures >= 3) elmEngine.disableMultiPid()
                         droppedFrames++
                     }
                 } else {
                     for (pidDef in fastTargets) {
-                        if (!isActive || !currentTransport.isConnected) break
-                        val cmd = elmEngine.buildSinglePidCommand(pidDef)
+                        if (!isActive || !currentTransport.isConnected || pausePollingForExclusiveOp) break
+                        val usingSuffix = elmEngine.supportsCountSuffix
+                        val cmd = elmEngine.buildSinglePidCommand(pidDef, usingSuffix)
                         val resp = elmEngine.sendCommandRaw(cmd, timeoutMs).getOrNull()
                         queryCounter++
                         rttSumMs += elmEngine.lastCommandRttMs
@@ -764,17 +811,24 @@ class PishkenerRepository(private val context: Context) {
                         val bytes = if (resp != null) elmEngine.extractPidPayloadBytes(resp, pidDef.mode, pidDef.pid) else emptyList()
                         val valFloat = if (bytes.isNotEmpty()) evaluatePid(pidDef, bytes) else null
                         if (valFloat != null) {
+                            countSuffixFailures = 0
                             ecuHitsInWindow++
                             updateSensorMap(currentSnapshot, pidDef, valFloat)
                             _liveSensors.value = currentSnapshot.toMap()
                         } else {
                             droppedFrames++
+                            if (usingSuffix) {
+                                countSuffixFailures++
+                                if (countSuffixFailures >= 3) {
+                                    elmEngine.disableCountSuffix()
+                                }
+                            }
                         }
                     }
                 }
 
                 // 2. Poll 1 MEDIUM-tier PID every 3rd cycle (keeps fast tier blazing)
-                if (pollCycle % 3 == 0 && medBase.isNotEmpty() && isActive && currentTransport.isConnected) {
+                if (pollCycle % 3 == 0 && medBase.isNotEmpty() && isActive && currentTransport.isConnected && !pausePollingForExclusiveOp) {
                     val pidDef = medBase[medIndex % medBase.size]
                     medIndex++
                     val cmd = elmEngine.buildSinglePidCommand(pidDef)
@@ -792,9 +846,9 @@ class PishkenerRepository(private val context: Context) {
                 }
 
                 // 3. Poll 1 SLOW-tier PID every 8th cycle, or ATRV every 24th cycle
-                if (pollCycle % 8 == 0 && isActive && currentTransport.isConnected) {
+                if (pollCycle % 8 == 0 && isActive && currentTransport.isConnected && !pausePollingForExclusiveOp) {
                     if (pollCycle % 24 == 0) {
-                        val atrv = elmEngine.sendCommandRaw("ATRV", 650L).getOrNull().orEmpty()
+                        val atrv = elmEngine.sendCommandRaw("ATRV", 1_500L).getOrNull().orEmpty()
                         queryCounter++
                         elmEngine.parseAdapterVoltageVolts(atrv)?.let { v ->
                             val batt = StandardPids.BATTERY_VOLTAGE
@@ -1047,100 +1101,171 @@ class PishkenerRepository(private val context: Context) {
         return validateAiProviderKey(AiProvider.GEMINI, key)
     }
 
+    data class DtcScanResult(
+        val dtcs: List<DTCRecordEntity>,
+        val hadValidEcuReply: Boolean,
+        val errorMessage: String? = null,
+        val partialWarning: String? = null,
+        val rawMode03: String = "",
+        val rawMode07: String = "",
+        val rawMode0A: String = ""
+    )
+
     // Diagnostics & DTC scanning
-    suspend fun scanDiagnosticTroubleCodes(): List<DTCRecordEntity> = withContext(Dispatchers.IO) {
-        if (!currentTransport.isConnected || driveTestMachine.state.value.isInProgress) return@withContext emptyList()
-        val sId = startNewSession(SessionType.QUICK_SCAN)
-        val detected = mutableListOf<DTCRecordEntity>()
+    suspend fun scanDiagnosticTroubleCodes(): List<DTCRecordEntity> =
+        scanDiagnosticTroubleCodesDetailed().dtcs
 
-        // 1. Query Mode 03 (Confirmed DTCs)
-        val resp03 = elmEngine.sendCommandRaw("03").getOrNull() ?: ""
-        parseDtcResponse(resp03, DtcState.CONFIRMED, sId, detected)
-
-        // 2. Query Mode 07 (Pending DTCs)
-        val resp07 = elmEngine.sendCommandRaw("07").getOrNull() ?: ""
-        parseDtcResponse(resp07, DtcState.PENDING, sId, detected)
-
-        // 3. Query Mode 0A (Permanent DTCs)
-        val resp0A = elmEngine.sendCommandRaw("0A").getOrNull() ?: ""
-        parseDtcResponse(resp0A, DtcState.PERMANENT, sId, detected)
-
-        if (sId > 0L) {
-            // Persist to Room
-            db.dtcDao().clearDtcsForSession(sId)
-            db.dtcDao().insertDtcs(detected)
-
-            db.scanSessionDao().getSessionById(sId)?.let { sess ->
-                val updated = sess.copy(
-                    endTimeMs = System.currentTimeMillis(),
-                    milActive = detected.any { it.state == DtcState.CONFIRMED },
-                    confirmedDtcCount = detected.count { it.state == DtcState.CONFIRMED },
-                    pendingDtcCount = detected.count { it.state == DtcState.PENDING },
-                    permanentDtcCount = detected.count { it.state == DtcState.PERMANENT }
-                )
-                db.scanSessionDao().updateSession(updated)
-                _activeSession.value = updated
-            }
-
-            // Check Mode 02 Freeze Frame
-            if (detected.isNotEmpty()) {
-                val ffResp = elmEngine.sendCommandRaw("020200").getOrNull() ?: ""
-                val ff = FreezeFrameEntity(
-                    sessionId = sId,
-                    triggeringDtc = detected.first().dtcCode,
-                    engineRpm = _liveSensors.value[StandardPids.RPM.pid]?.value?.toDouble() ?: 0.0,
-                    vehicleSpeedKph = _liveSensors.value[StandardPids.SPEED.pid]?.value?.toDouble() ?: 0.0,
-                    coolantTempC = _liveSensors.value[StandardPids.COOLANT_TEMP.pid]?.value?.toDouble() ?: 0.0,
-                    calculatedLoadPct = _liveSensors.value[StandardPids.ENGINE_LOAD.pid]?.value?.toDouble() ?: 0.0,
-                    shortTermFuelTrimB1 = _liveSensors.value[StandardPids.STFT_B1.pid]?.value?.toDouble() ?: 0.0,
-                    longTermFuelTrimB1 = _liveSensors.value[StandardPids.LTFT_B1.pid]?.value?.toDouble() ?: 0.0,
-                    intakePressureKpa = _liveSensors.value[StandardPids.MAP.pid]?.value?.toDouble() ?: 0.0,
-                    rawPayloadHex = ffResp
-                )
-                db.freezeFrameDao().insertFreezeFrame(ff)
-            }
-            refreshAvailableCarLogs()
+    suspend fun scanDiagnosticTroubleCodesDetailed(): DtcScanResult = withContext(Dispatchers.IO) {
+        if (!currentTransport.isConnected) {
+            return@withContext DtcScanResult(
+                dtcs = emptyList(),
+                hadValidEcuReply = false,
+                errorMessage = "OBD-II adapter is not connected."
+            )
+        }
+        if (driveTestMachine.state.value.isInProgress) {
+            return@withContext DtcScanResult(
+                dtcs = emptyList(),
+                hadValidEcuReply = false,
+                errorMessage = "Pause the active Drive Test before scanning DTCs."
+            )
         }
 
-        detected
+        val detected = mutableListOf<DTCRecordEntity>()
+        val seenKeys = mutableSetOf<String>()
+        var resp03 = ""
+        var resp07 = ""
+        var resp0A = ""
+        var ok03 = false
+        var ok07 = false
+        var ok0A = false
+        var sId = 0L
+
+        pausePollingForExclusiveOp = true
+        try {
+            sId = startNewSession(SessionType.QUICK_SCAN)
+
+            // 1. Query Mode 03 (Confirmed DTCs)
+            resp03 = elmEngine.sendCommandRaw("03", 8_000L).getOrNull() ?: ""
+            ok03 = elmEngine.isValidDtcReply(resp03, 0x43)
+            appendParsedDtcs(resp03, 0x43, DtcState.CONFIRMED, sId, detected, seenKeys)
+
+            // 2. Query Mode 07 (Pending DTCs)
+            resp07 = elmEngine.sendCommandRaw("07", 8_000L).getOrNull() ?: ""
+            ok07 = elmEngine.isValidDtcReply(resp07, 0x47)
+            appendParsedDtcs(resp07, 0x47, DtcState.PENDING, sId, detected, seenKeys)
+
+            // 3. Query Mode 0A (Permanent DTCs — older ISO 9141-2 cars may return ? / NO DATA)
+            resp0A = elmEngine.sendCommandRaw("0A", 8_000L).getOrNull() ?: ""
+            ok0A = elmEngine.isValidDtcReply(resp0A, 0x4A)
+            appendParsedDtcs(resp0A, 0x4A, DtcState.PERMANENT, sId, detected, seenKeys)
+
+            val hadAnyValid = ok03 || ok07 || ok0A
+
+            if (hadAnyValid && !_connectionHealth.value.isEcuResponding) {
+                _connectionHealth.value = _connectionHealth.value.copy(
+                    isSocketConnected = true,
+                    isEcuResponding = true,
+                    lastError = null
+                )
+                _connectionState.value = ObdConnectionState.Connected(
+                    transport = currentTransport.transportType,
+                    adapterName = elmEngine.detectedAdapterVersion.ifBlank { currentTransport.transportType.name },
+                    protocolName = elmEngine.detectedProtocolName,
+                    isEcuResponding = true
+                )
+                if (pollingJob == null || pollingJob?.isActive != true) {
+                    startPolling()
+                }
+            }
+
+            if (sId > 0L) {
+                db.dtcDao().clearDtcsForSession(sId)
+                db.dtcDao().insertDtcs(detected)
+
+                db.scanSessionDao().getSessionById(sId)?.let { sess ->
+                    val updated = sess.copy(
+                        endTimeMs = System.currentTimeMillis(),
+                        milActive = detected.any { it.state == DtcState.CONFIRMED },
+                        confirmedDtcCount = detected.count { it.state == DtcState.CONFIRMED },
+                        pendingDtcCount = detected.count { it.state == DtcState.PENDING },
+                        permanentDtcCount = detected.count { it.state == DtcState.PERMANENT }
+                    )
+                    db.scanSessionDao().updateSession(updated)
+                    _activeSession.value = updated
+                }
+
+                // Check Mode 02 Freeze Frame
+                if (detected.isNotEmpty()) {
+                    val ffResp = elmEngine.sendCommandRaw("020200", 6_000L).getOrNull() ?: ""
+                    val ff = FreezeFrameEntity(
+                        sessionId = sId,
+                        triggeringDtc = detected.first().dtcCode,
+                        engineRpm = _liveSensors.value[StandardPids.RPM.pid]?.value?.toDouble() ?: 0.0,
+                        vehicleSpeedKph = _liveSensors.value[StandardPids.SPEED.pid]?.value?.toDouble() ?: 0.0,
+                        coolantTempC = _liveSensors.value[StandardPids.COOLANT_TEMP.pid]?.value?.toDouble() ?: 0.0,
+                        calculatedLoadPct = _liveSensors.value[StandardPids.ENGINE_LOAD.pid]?.value?.toDouble() ?: 0.0,
+                        shortTermFuelTrimB1 = _liveSensors.value[StandardPids.STFT_B1.pid]?.value?.toDouble() ?: 0.0,
+                        longTermFuelTrimB1 = _liveSensors.value[StandardPids.LTFT_B1.pid]?.value?.toDouble() ?: 0.0,
+                        intakePressureKpa = _liveSensors.value[StandardPids.MAP.pid]?.value?.toDouble() ?: 0.0,
+                        rawPayloadHex = ffResp
+                    )
+                    db.freezeFrameDao().insertFreezeFrame(ff)
+                }
+                refreshAvailableCarLogs()
+            }
+
+            val errorMsg = if (!hadAnyValid || (!ok03 && detected.isEmpty())) {
+                "Mode 03: ${resp03.ifBlank { "timeout" }} · Mode 07: ${resp07.ifBlank { "timeout" }} · Mode 0A: ${resp0A.ifBlank { "timeout" }}. Verify ignition is ON/RUN."
+            } else null
+
+            val partialWarn = if (hadAnyValid && (!ok03 || !ok07 || !ok0A)) {
+                val missing = buildList {
+                    if (!ok03) add("03 (${resp03.ifBlank { "timeout" }})")
+                    if (!ok07) add("07 (${resp07.ifBlank { "timeout" }})")
+                    if (!ok0A) add("0A (${resp0A.ifBlank { "unsupported" }})")
+                }
+                "Checked ECU · No reply on Mode ${missing.joinToString(", ")}."
+            } else null
+
+            return@withContext DtcScanResult(
+                dtcs = detected,
+                hadValidEcuReply = hadAnyValid,
+                errorMessage = errorMsg,
+                partialWarning = partialWarn,
+                rawMode03 = resp03,
+                rawMode07 = resp07,
+                rawMode0A = resp0A
+            )
+        } finally {
+            pausePollingForExclusiveOp = false
+        }
     }
 
-    private fun parseDtcResponse(
+    private fun appendParsedDtcs(
         response: String,
+        expectedResponseModeByte: Int,
         state: DtcState,
         sessionId: Long,
-        outList: MutableList<DTCRecordEntity>
+        outList: MutableList<DTCRecordEntity>,
+        seenKeys: MutableSet<String>
     ) {
-        val bytes = elmEngine.parseHexBytes(response)
-        if (bytes.size >= 2) {
-            val payload = bytes.drop(1) // Drop mode echo (43/47/4A + count)
-            for (i in 0 until payload.size - 1 step 2) {
-                val b1 = payload[i]
-                val b2 = payload[i + 1]
-                if (b1 == 0 && b2 == 0) continue
-
-                val prefix = when ((b1 and 0xC0) shr 6) {
-                    0 -> "P"
-                    1 -> "C"
-                    2 -> "B"
-                    3 -> "U"
-                    else -> "P"
-                }
-                val codeNum = String.format("%s%01X%02X", prefix, (b1 and 0x3F), b2)
-                val def = DtcDatabase.lookup(codeNum)
-
-                outList.add(
-                    DTCRecordEntity(
-                        sessionId = sessionId,
-                        dtcCode = codeNum,
-                        category = def.category,
-                        state = state,
-                        standardTitle = def.standardTitle,
-                        technicalExplanation = def.technicalExplanation,
-                        severityLevel = def.severityLevel
-                    )
+        val codes = elmEngine.parseDtcCodes(response, expectedResponseModeByte, elmEngine.isCanBus)
+        for (codeNum in codes) {
+            val key = "${codeNum}_${state.name}"
+            if (!seenKeys.add(key)) continue
+            val def = DtcDatabase.lookup(codeNum)
+            outList.add(
+                DTCRecordEntity(
+                    sessionId = sessionId,
+                    dtcCode = codeNum,
+                    category = def.category,
+                    state = state,
+                    standardTitle = def.standardTitle,
+                    technicalExplanation = def.technicalExplanation,
+                    severityLevel = def.severityLevel
                 )
-            }
+            )
         }
     }
 
@@ -1148,12 +1273,17 @@ class PishkenerRepository(private val context: Context) {
     suspend fun clearDiagnosticCodesGeneric(): Result<String> = withContext(Dispatchers.IO) {
         blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
         val sId = _activeSession.value?.id ?: 1L
-        val resp = elmEngine.sendCommandRaw("04", 3000).getOrNull() ?: ""
+        pausePollingForExclusiveOp = true
+        val resp = try {
+            elmEngine.sendCommandRaw("04", 8_000L).getOrNull() ?: ""
+        } finally {
+            pausePollingForExclusiveOp = false
+        }
         if (resp.contains("44") || resp.contains("OK") || resp.contains("NO DATA")) {
             db.dtcDao().clearDtcsForSession(sId)
             Result.success("SAE J1979 Mode 04: Diagnostic Trouble Codes and Freeze Frames cleared successfully. ECU Response: $resp")
         } else {
-            Result.failure(IllegalStateException("ECU refused Mode 04 Clear ($resp). Verify ignition is ON with engine OFF."))
+            Result.failure(IllegalStateException("ECU refused Mode 04 Clear (${resp.ifBlank { "timeout" }}). Verify ignition is ON with engine OFF."))
         }
     }
 
@@ -1166,10 +1296,10 @@ class PishkenerRepository(private val context: Context) {
         blockedReason()?.let { return@withContext Result.failure(IllegalStateException(it)) }
         val trimmed = command.trim()
         val timeout = when {
-            trimmed.equals("ATZ", ignoreCase = true) -> 2_500L
-            trimmed.startsWith("03") || trimmed.startsWith("04") || trimmed.startsWith("07") || trimmed.startsWith("0A") -> 3_000L
-            trimmed.startsWith("09") -> 3_500L
-            trimmed.startsWith("01") -> 1_200L
+            trimmed.equals("ATZ", ignoreCase = true) -> 3_500L
+            trimmed.startsWith("03") || trimmed.startsWith("04") || trimmed.startsWith("07") || trimmed.startsWith("0A") -> 8_000L
+            trimmed.startsWith("09") || trimmed.startsWith("02") -> 6_000L
+            trimmed.startsWith("01") -> 2_000L
             else -> 2_000L
         }
         elmEngine.sendCommandRaw(trimmed, timeout)

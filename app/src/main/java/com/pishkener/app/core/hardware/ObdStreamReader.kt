@@ -40,12 +40,15 @@ object ObdStreamReader {
     ): String {
         val trimmed = command.trim().uppercase()
         val effectiveTimeout = when {
-            trimmed == "ATZ" -> maxOf(timeoutMs, 2500L)
+            trimmed == "ATZ" -> maxOf(timeoutMs, 3_500L)
+            trimmed == "ATWS" -> maxOf(timeoutMs, 2_500L)
+            trimmed.startsWith("ATSI") -> maxOf(timeoutMs, 8_000L)
+            trimmed.startsWith("AT") -> maxOf(timeoutMs, 1_500L)
             trimmed == "03" || trimmed == "04" || trimmed == "07" || trimmed == "0A" ->
-                maxOf(timeoutMs, 2500L)
-            trimmed.startsWith("09") -> maxOf(timeoutMs, 3500L)
-            trimmed.startsWith("ATSI") -> maxOf(timeoutMs, 6000L)
-            else -> timeoutMs.coerceAtLeast(250L)
+                maxOf(timeoutMs, 8_000L)
+            trimmed.startsWith("09") || trimmed.startsWith("02") -> maxOf(timeoutMs, 6_000L)
+            trimmed.startsWith("01") || trimmed.startsWith("22") -> maxOf(timeoutMs, 2_000L)
+            else -> timeoutMs.coerceAtLeast(1_500L)
         }
 
         val sb = StringBuilder(64)
@@ -53,6 +56,7 @@ object ObdStreamReader {
         val startMs = System.currentTimeMillis()
         var deadlineMs = startMs + effectiveTimeout
         var searchingExtended = false
+        var busInitExtended = false
 
         while (System.currentTimeMillis() < deadlineMs) {
             val avail = input.available()
@@ -68,6 +72,10 @@ object ObdStreamReader {
                     if (!searchingExtended && sb.contains("SEARCHING", ignoreCase = true)) {
                         searchingExtended = true
                         deadlineMs = maxOf(deadlineMs, System.currentTimeMillis() + MAX_SEARCHING_EXTENSION_MS)
+                    }
+                    if (!busInitExtended && sb.contains("BUS INIT", ignoreCase = true)) {
+                        busInitExtended = true
+                        deadlineMs = maxOf(deadlineMs, System.currentTimeMillis() + 8_000L)
                     }
                 }
             } else {

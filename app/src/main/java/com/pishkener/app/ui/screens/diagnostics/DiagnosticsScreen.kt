@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -110,6 +111,8 @@ fun DiagnosticsScreen(
     var isScanning by remember { mutableStateOf(false) }
     var detectedDtcs by remember { mutableStateOf<List<DTCRecordEntity>>(emptyList()) }
     var scanCompleted by remember { mutableStateOf(false) }
+    var scanErrorMessage by remember { mutableStateOf<String?>(null) }
+    var scanPartialNote by remember { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showGarage by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
@@ -284,7 +287,10 @@ fun DiagnosticsScreen(
                                     scope.launch {
                                         isScanning = true
                                         feedback = null
-                                        detectedDtcs = repository.scanDiagnosticTroubleCodes()
+                                        val res = repository.scanDiagnosticTroubleCodesDetailed()
+                                        detectedDtcs = res.dtcs
+                                        scanErrorMessage = res.errorMessage
+                                        scanPartialNote = res.partialWarning
                                         scanCompleted = true
                                         isScanning = false
                                     }
@@ -315,7 +321,24 @@ fun DiagnosticsScreen(
                         }
                     }
 
-                    if (scanCompleted && detectedDtcs.isEmpty()) {
+                    if (scanCompleted && scanErrorMessage != null && detectedDtcs.isEmpty()) {
+                        item {
+                            DiagnosticCard(borderColor = sem.fault.copy(alpha = 0.5f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = sem.fault, modifier = Modifier.size(22.dp))
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(tr("diagnostics.scan_failed_title"), style = MaterialTheme.typography.titleSmall, color = sem.fault)
+                                        Text(
+                                            scanErrorMessage ?: tr("diagnostics.scan_failed_fallback"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (scanCompleted && detectedDtcs.isEmpty()) {
                         item {
                             DiagnosticCard {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -323,7 +346,11 @@ fun DiagnosticsScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column {
                                         Text(tr("diagnostics.no_dtcs_title"), style = MaterialTheme.typography.titleSmall)
-                                        Text(tr("diagnostics.no_dtcs_subtitle"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            scanPartialNote ?: tr("diagnostics.no_dtcs_subtitle"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
